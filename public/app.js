@@ -1,3 +1,4 @@
+import { DEFAULT_SIGNALING_URL, VIDEO_BITRATE_MAX_KBPS } from "../src/web-config.js";
 import {
     setLocale,
     getLocale,
@@ -8,7 +9,7 @@ import {
     detectBrowserCapabilities,
     SignalingHubClient,
     OsmiumRemoteSession
-} from "./rtc-session.js";
+} from "./relay-session.js";
 import { renderQrToCanvas } from "./qr.js";
 
 const SETTINGS_KEY = "osmium_web_prefs_v1";
@@ -39,7 +40,7 @@ const state = {
     csrfToken: "",
     wsToken: "",
     deviceId: "",
-    signalingUrl: "wss://osmium.fufu.skin",
+    signalingUrl: DEFAULT_SIGNALING_URL,
     signaling: null,
     devices: [],
     activeTab: "devices",
@@ -86,6 +87,9 @@ function loadSettings() {
         if (!raw) return { ...DEFAULT_SETTINGS };
         const parsed = JSON.parse(raw);
         const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+        if (![4000, 6000, VIDEO_BITRATE_MAX_KBPS].includes(Number(merged.bitrateKbps))) {
+            merged.bitrateKbps = VIDEO_BITRATE_MAX_KBPS;
+        }
         merged.theme = merged.theme === "dark" ? "dark" : "light";
         if (merged.language !== "zh-CN" && merged.language !== "en-US") {
             merged.language = "auto";
@@ -1634,7 +1638,7 @@ function enterAuthenticatedApp(sessionPayload) {
     state.csrfToken = sessionPayload.csrfToken || "";
     state.wsToken = sessionPayload.wsToken || "";
     state.deviceId = sessionPayload.deviceId || "";
-    state.signalingUrl = sessionPayload.signalingUrl || "wss://osmium.fufu.skin";
+    state.signalingUrl = sessionPayload.signalingUrl || DEFAULT_SIGNALING_URL;
 
     $("boot-screen").classList.add("hidden");
     $("auth-view").classList.add("hidden");
@@ -2524,7 +2528,7 @@ function openQuickQualityDialog() {
         ? [["30", t("opt_fps_30")], ["60", t("opt_fps_60")], ["120", t("opt_fps_120")]]
         : [["30", t("opt_fps_30")], ["60", t("opt_fps_60")]];
     const fpsCtl = makeSelect(t("set_fps_title"), fpsOpts, state.settings.fps);
-    const brCtl = makeSelect(t("set_br_title"), [["4000", "4M"], ["8000", "8M"], ["16000", "16M"], ["25000", "25M"]], state.settings.bitrateKbps);
+    const brCtl = makeSelect(t("set_br_title"), [["4000", "4M"], ["6000", "6M"], ["8000", "8M"]], state.settings.bitrateKbps);
 
     wrap.appendChild(resCtl.row);
     wrap.appendChild(fpsCtl.row);
@@ -2957,16 +2961,15 @@ function bindGlobalUi() {
 
     window.addEventListener("message", async (e) => {
         if (!e.data || typeof e.data !== "object") return;
-        if (e.data.type === "osmium-oauth-done") {
-            if (e.origin !== window.location.origin && e.origin !== "https://osmium.fufu.skin") return;
-            await pollOAuthStatusOnce();
-            return;
-        }
-        const allowedCaptchaOrigins = new Set(["https://osmium.fufu.skin"]);
+        const allowedCaptchaOrigins = new Set();
         try {
             const su = new URL(state.signalingUrl);
             allowedCaptchaOrigins.add(`${su.protocol === "ws:" ? "http:" : "https:"}//${su.host}`);
         } catch {}
+        if (e.data.type === "osmium-oauth-done") {
+            if (e.origin === window.location.origin || allowedCaptchaOrigins.has(e.origin)) await pollOAuthStatusOnce();
+            return;
+        }
         if (!allowedCaptchaOrigins.has(e.origin)) return;
         if (e.data.type === "osmium-captcha-done") {
             if (state.pendingCaptchaContext) {
@@ -2997,6 +3000,7 @@ async function bootstrap() {
     state.caps = await detectBrowserCapabilities();
     try {
         const res = await apiRequest("/web-api/session");
+        state.signalingUrl = res.json?.data?.signalingUrl || DEFAULT_SIGNALING_URL;
         if (res.ok && res.json?.ok && res.json?.data?.user) {
             enterAuthenticatedApp(res.json.data);
             return;

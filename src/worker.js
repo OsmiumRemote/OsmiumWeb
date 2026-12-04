@@ -1,3 +1,5 @@
+import { DEFAULT_SIGNALING_ORIGIN, DEFAULT_SIGNALING_URL, WEB_CLIENT_VERSION } from "./web-config.js";
+
 const SESSION_COOKIE = "osmium_web_sid";
 const DEVICE_COOKIE = "osmium_web_did";
 const CHALLENGE_COOKIE = "osmium_web_ch";
@@ -5,7 +7,6 @@ const OAUTH_COOKIE = "osmium_web_oa";
 const QR_COOKIE = "osmium_web_qr";
 const TWO_FA_COOKIE = "osmium_web_2fa";
 const RECOVERY_COOKIE = "osmium_web_rec";
-const WEB_CLIENT_VERSION = "1.1.1";
 const SESSION_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 const DEVICE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
 const PENDING_MAX_AGE_SEC = 10 * 60;
@@ -16,26 +17,15 @@ const dec = new TextDecoder();
 let cachedKeySecret = "";
 let cachedAesKey = null;
 
-function baseSecurityHeaders(signalingOrigin, relayOrigin = "") {
-    let wsOrigin = "wss://osmium.fufu.skin";
-    let httpsOrigin = "https://osmium.fufu.skin";
+function baseSecurityHeaders(signalingOrigin) {
+    let wsOrigin = DEFAULT_SIGNALING_URL;
+    let httpsOrigin = DEFAULT_SIGNALING_ORIGIN;
     try {
-        const u = new URL(signalingOrigin || "https://osmium.fufu.skin");
+        const u = new URL(signalingOrigin || DEFAULT_SIGNALING_ORIGIN);
         httpsOrigin = u.origin;
         wsOrigin = (u.protocol === "http:" ? "ws://" : "wss://") + u.host;
     } catch {}
-    let relayWsOrigin = "wss://relay.fufu.skin";
-    try {
-        const rRaw = (relayOrigin || "https://relay.fufu.skin").trim();
-        if (rRaw) {
-            const ru = new URL(rRaw);
-            relayWsOrigin = (ru.protocol === "http:" || ru.protocol === "ws:" ? "ws://" : "wss://") + ru.host;
-        }
-    } catch {}
-    const connectSources = ["'self'", wsOrigin];
-    if (relayWsOrigin && relayWsOrigin !== wsOrigin) {
-        connectSources.push(relayWsOrigin);
-    }
+    const connectSources = ["'self'", wsOrigin, "wss:"];
     const csp = [
         "default-src 'self'",
         "script-src 'self'",
@@ -248,11 +238,7 @@ function extractPublicUser(src) {
 }
 
 function getSignalingOrigin(env) {
-    return String(env.SIGNALING_ORIGIN || "https://osmium.fufu.skin").replace(/\/+$/, "");
-}
-
-function getRelayOrigin(env) {
-    return String(env.RELAY_ORIGIN || "https://relay.fufu.skin").replace(/\/+$/, "");
+    return String(env.SIGNALING_ORIGIN || DEFAULT_SIGNALING_ORIGIN).replace(/\/+$/, "");
 }
 
 function getSignalingUpstreamOrigin(env, publicOrigin) {
@@ -265,7 +251,7 @@ function getWsOrigin(signalingOrigin) {
         const u = new URL(signalingOrigin);
         return (u.protocol === "http:" ? "ws://" : "wss://") + u.host;
     } catch {
-        return "wss://osmium.fufu.skin";
+        return DEFAULT_SIGNALING_URL;
     }
 }
 
@@ -276,6 +262,11 @@ async function upstreamFetch(env, signalingOrigin, path, init = {}) {
     headers.set("X-Osmium-Client-Scope", "web");
     const serviceBinding = env && typeof env.SIGNALING?.fetch === "function" ? env.SIGNALING : null;
     const upstreamBase = serviceBinding ? signalingOrigin : getSignalingUpstreamOrigin(env, signalingOrigin);
+    if (!serviceBinding && upstreamBase !== signalingOrigin) {
+        const publicUrl = new URL(signalingOrigin);
+        headers.set("X-Forwarded-Host", publicUrl.host);
+        headers.set("X-Forwarded-Proto", publicUrl.protocol.slice(0, -1));
+    }
     const targetUrl = `${upstreamBase}${path}`;
     const resp = serviceBinding
         ? await serviceBinding.fetch(new Request(targetUrl, {
@@ -1371,7 +1362,8 @@ async function handleWebApi(request, env, url) {
             if (active.upstreamError) {
                 return jsonResponse({ ok: false, code: active.code || 5001 }, active.status || 502, signalingOrigin);
             }
-            return jsonResponse({ ok: false, code: 2001 }, 401, signalingOrigin, active.clearCookie ? [active.clearCookie] : []);
+            return jsonResponse({ ok: false, code: 2001, data: { signalingUrl: getWsOrigin(signalingOrigin) } },
+                401, signalingOrigin, active.clearCookie ? [active.clearCookie] : []);
         }
         const outCookies = active.rotatedCookie ? [active.rotatedCookie] : [];
         let user = active.user;
@@ -1536,7 +1528,6 @@ export default {
         }
         const url = new URL(request.url);
         const signalingOrigin = getSignalingOrigin(env);
-        const relayOrigin = getRelayOrigin(env);
 
         if (url.pathname.startsWith("/web-api/")) {
             return handleWebApi(request, env, url);
@@ -1545,13 +1536,13 @@ export default {
         if (request.method !== "GET" && request.method !== "HEAD") {
             return new Response(null, {
                 status: 405,
-                headers: baseSecurityHeaders(signalingOrigin, relayOrigin)
+                headers: baseSecurityHeaders(signalingOrigin)
             });
         }
 
         const assetResp = await env.ASSETS.fetch(request);
         const headers = new Headers(assetResp.headers);
-        const sec = baseSecurityHeaders(signalingOrigin, relayOrigin);
+        const sec = baseSecurityHeaders(signalingOrigin);
         for (const [k, v] of Object.entries(sec)) {
             headers.set(k, v);
         }

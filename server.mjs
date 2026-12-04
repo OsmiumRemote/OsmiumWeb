@@ -6,12 +6,13 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import webWorker from "./src/worker.js";
+import { DEFAULT_SIGNALING_ORIGIN } from "./src/web-config.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(ROOT, "dist");
 const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number.parseInt(process.env.PORT || "8788", 10) || 8788;
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://web.osmium.fufu.skin").replace(/\/+$/, "");
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://web.osmiumremote.org").replace(/\/+$/, "");
 const TRUST_PROXY = String(process.env.TRUST_PROXY || "true").trim().toLowerCase() === "true";
 
 const MIME_MAP = Object.freeze({
@@ -207,7 +208,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-    console.log(`[OsmiumWeb] Listening on http://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN}, signaling: ${process.env.SIGNALING_ORIGIN || "https://osmium.fufu.skin"}, internal: ${process.env.SIGNALING_INTERNAL_ORIGIN || "public"}, relay: ${process.env.RELAY_ORIGIN || "https://relay.fufu.skin"})`);
+    console.log(`[OsmiumWeb] Listening on http://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN}, signaling: ${process.env.SIGNALING_ORIGIN || DEFAULT_SIGNALING_ORIGIN}, internal: ${process.env.SIGNALING_INTERNAL_ORIGIN || "public"})`);
 });
 
 function shutdown(signal) {

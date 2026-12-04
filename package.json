@@ -6,6 +6,9 @@
     "build": "node build.mjs",
     "deploy": "node build.mjs && wrangler deploy"
   },
+  "dependencies": {
+    "dotenv": "^17.2.3"
+  },
   "devDependencies": {
     "esbuild": "^0.25.0",
     "html-minifier-terser": "^7.2.0",
