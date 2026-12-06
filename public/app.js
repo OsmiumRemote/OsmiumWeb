@@ -1,4 +1,4 @@
-import { DEFAULT_SIGNALING_URL, VIDEO_BITRATE_MAX_KBPS } from "../src/web-config.js";
+import { DEFAULT_SIGNALING_URL, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS } from "../src/web-config.js";
 import {
     setLocale,
     getLocale,
@@ -2523,10 +2523,10 @@ function openQuickQualityDialog() {
         return { row, sel };
     };
 
-    const resCtl = makeSelect(t("set_res_title"), [["native", t("opt_res_native")], ["1080p", "1080p"], ["720p", "720p"]], state.settings.resolution);
-    const fpsOpts = state.caps?.allowHighFps
-        ? [["30", t("opt_fps_30")], ["60", t("opt_fps_60")], ["120", t("opt_fps_120")]]
-        : [["30", t("opt_fps_30")], ["60", t("opt_fps_60")]];
+    const resOpts = [["native", t("opt_res_native")], ...Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value])];
+    const resCtl = makeSelect(t("set_res_title"), resOpts, state.settings.resolution);
+    const fpsOpts = VIDEO_FPS_OPTIONS.filter((fps) => fps <= 60 || state.caps?.allowHighFps)
+        .map((fps) => [String(fps), t(`opt_fps_${fps}`)]);
     const fpsCtl = makeSelect(t("set_fps_title"), fpsOpts, state.settings.fps);
     const brCtl = makeSelect(t("set_br_title"), [["4000", "4M"], ["6000", "6M"], ["8000", "8M"]], state.settings.bitrateKbps);
 

@@ -148,6 +148,18 @@ export async function computeAccessAuthTag(accessCode, sessionToken16, challenge
     return hmacSha256(codeHash, msg);
 }
 
+export async function bindSignalingAuthTag(aesKey, tag) {
+    const context = textEnc.encode("OSM1-CONNECT-AUTH-V2");
+    const input = new Uint8Array(context.length + tag.length);
+    input.set(context);
+    input.set(tag, context.length);
+    try {
+        return await hmacSha256(aesKey, input);
+    } finally {
+        input.fill(0);
+    }
+}
+
 export class OsmiumWireCipher {
     constructor(enableEncryption) {
         this.enableEncryption = Boolean(enableEncryption);
@@ -155,6 +167,8 @@ export class OsmiumWireCipher {
         this.sendSeq = 1n;
         this.encKey = null;
         this.decKey = null;
+        this.receivedSequences = new BigUint64Array(4096);
+        this.highestReceivedSequence = 0n;
     }
 
     async initKeys(sessionAesKey32) {
@@ -240,10 +254,21 @@ export class OsmiumWireCipher {
                 this.decKey,
                 combined
             );
+            if (!this.acceptReceiveSequence(seq)) return null;
             return new Uint8Array(plainBuf);
         } catch {
             return null;
         }
+    }
+
+    acceptReceiveSequence(sequence) {
+        const size = BigInt(this.receivedSequences.length);
+        if (this.highestReceivedSequence - sequence >= size) return false;
+        const slot = Number(sequence % size);
+        if (this.receivedSequences[slot] === sequence) return false;
+        this.receivedSequences[slot] = sequence;
+        if (sequence > this.highestReceivedSequence) this.highestReceivedSequence = sequence;
+        return true;
     }
 }
 
@@ -261,10 +286,15 @@ export function buildAuthRequest(authTag32, width, height, fps, bitrateKbps, cod
     return buf;
 }
 
-export function buildPing(timestampUs) {
+export function buildPing(timestampUs, rttMs = 0, lossPermille = 0) {
     const buf = new Uint8Array(20);
     const dv = new DataView(buf.buffer);
     buf[0] = APP_PKT.PING;
+    if (rttMs > 0 || lossPermille > 0) {
+        const lossSteps = Math.min(63, Math.max(0, Math.ceil(lossPermille / 2)));
+        buf[1] = 0x80 | (lossSteps << 1);
+        dv.setUint16(2, Math.min(65535, Math.max(0, Math.round(rttMs))), true);
+    }
     dv.setBigUint64(4, BigInt(Math.max(0, Math.floor(timestampUs))), true);
     dv.setBigUint64(12, 0n, true);
     return buf;

@@ -20,6 +20,7 @@ class OsmiumPcmPlayer extends AudioWorkletProcessor {
         this.muted = false;
         this.priming = true;
         this.primeFrames = 1728; // 36ms @ 48kHz
+        this.targetFrames = 1728;
         this.playbackRate = 1.0;
         this.fadeInTotal = 240; // 5ms @ 48kHz
         this.fadeInRemaining = 0;
@@ -48,7 +49,7 @@ class OsmiumPcmPlayer extends AudioWorkletProcessor {
             if (msg.type === "rate") {
                 const r = Number(msg.rate);
                 if (Number.isFinite(r)) {
-                    this.playbackRate = Math.max(0.985, Math.min(1.015, r));
+                    this.playbackRate = Math.max(0.982, Math.min(1.028, r));
                 }
                 return;
             }
@@ -63,14 +64,28 @@ class OsmiumPcmPlayer extends AudioWorkletProcessor {
                 const r = msg.right;
                 const count = Math.min(l.length, r.length);
                 if (count <= 0) return;
+                this.targetFrames = Math.max(1152, Math.min(4320, Math.round(msg.targetFrames) || 1728));
 
                 if (msg.fadeIn && this.buffered === 0) {
                     this.fadeInRemaining = this.fadeInTotal;
                 }
 
-                // Overflow protection with click-free 4ms crossfade trim
-                if (this.buffered + count > 14400) {
-                    this.trimWithCrossfade(2400);
+                if (this.buffered + count > this.targetFrames + 2880) {
+                    this.trimWithCrossfade(this.targetFrames);
+                }
+                // A short confirmed loss can reuse the recent waveform while the queue is still live.
+                const gap = Math.max(0, Math.min(1920, Math.floor(Number(msg.gapFrames) || 0)));
+                if (gap > 0 && !this.priming && this.buffered >= 480 && this.buffered + gap + count <= this.targetFrames + 2880) {
+                    const base = (this.writePos - 240) & this.mask;
+                    for (let i = 0; i < gap; i++) {
+                        const src = (base + i % 240) & this.mask;
+                        const gain = 1 - i / gap;
+                        this.left[this.writePos] = this.left[src] * gain;
+                        this.right[this.writePos] = this.right[src] * gain;
+                        this.writePos = (this.writePos + 1) & this.mask;
+                    }
+                    this.buffered += gap;
+                    this.fadeInRemaining = this.fadeInTotal;
                 }
 
                 const free = this.capacity - 1 - this.buffered;
@@ -123,7 +138,7 @@ class OsmiumPcmPlayer extends AudioWorkletProcessor {
         const frames = outL.length;
 
         this.statsTick++;
-        if (this.statsTick >= 24) {
+        if (this.statsTick >= 8) {
             this.statsTick = 0;
             this.port.postMessage({ type: "stats", bufferedFrames: this.buffered });
         }
@@ -160,7 +175,7 @@ class OsmiumPcmPlayer extends AudioWorkletProcessor {
         for (let i = 0; i < frames; i++) {
             if (this.buffered <= 0) {
                 this.priming = true;
-                this.primeFrames = 1440; // 30ms recovery prime
+                this.primeFrames = 960;
                 this.lastL *= 0.965;
                 this.lastR *= 0.965;
                 if (Math.abs(this.lastL) < 1e-6) this.lastL = 0;

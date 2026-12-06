@@ -1,4 +1,4 @@
-import { VIDEO_BITRATE_MAX_KBPS, WEB_CLIENT_VERSION } from "../src/web-config.js";
+import { VIDEO_BITRATE_MAX_KBPS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, resolveVideoFps } from "../src/web-config.js";
 import { t } from "./i18n.js";
 import {
     APP_PKT,
@@ -15,6 +15,7 @@ import {
     deriveSessionAesKey,
     deriveAudioAesKey,
     computeAccessAuthTag,
+    bindSignalingAuthTag,
     buildAuthRequest,
     buildPing,
     buildAudioPing,
@@ -43,10 +44,54 @@ const RELAY_PROTOCOL = "osmium-relay-v2";
 const RELAY_CONNECT_TIMEOUT_MS = 15000;
 const SESSION_CONNECT_TIMEOUT_MS = 28000;
 const RELAY_QUEUE_TIMEOUT_MS = 145000;
-const relayCaps = ["community-relay-v2", "community-relay-queue", "audio-sep-v2"];
+const PATH_PROBE_TIMEOUT_MS = 3500;
+const OPUS_CONFIG = { codec: "opus", sampleRate: 48000, numberOfChannels: 2 };
+const relayCaps = ["community-relay-v2", "community-relay-queue", "community-relay-quality-v1", "audio-sep-v2"];
 const WORKLET_SCRIPT_URL = (typeof document !== "undefined" && document.currentScript && document.currentScript.src)
     ? new URL(document.currentScript.src).pathname
     : "/audio-worklet.js";
+
+function measureRelayPath(candidate, signal) {
+    const samples = [0, 0];
+    return new Promise(resolve => {
+        let ws;
+        try {
+            const url = new URL(candidate?.url);
+            if (signal.aborted || url.protocol !== "wss:" || url.pathname !== "/relay" ||
+                url.username || url.password || url.search || url.hash) return resolve(samples);
+            url.pathname = "/relay-ping";
+            ws = new WebSocket(url);
+        } catch {
+            return resolve(samples);
+        }
+        let index = 0;
+        let nonce, sentAt;
+        const timer = setTimeout(finish, PATH_PROBE_TIMEOUT_MS);
+        function finish() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+            ws.close();
+            resolve(samples);
+        }
+        function ping() {
+            if (ws.readyState !== WebSocket.OPEN) return finish();
+            nonce = bytesToHex(randomBytes(8)).toLowerCase();
+            sentAt = performance.now();
+            ws.send(nonce);
+        }
+        signal.addEventListener("abort", finish, { once: true });
+        ws.onopen = ping;
+        ws.onmessage = event => {
+            if (event.data !== nonce) return finish();
+            samples[index++] = Math.max(1, Math.min(2500, Math.round(performance.now() - sentAt)));
+            if (index === samples.length) finish();
+            else ping();
+        };
+        ws.onclose = finish;
+        ws.onerror = finish;
+    });
+}
 
 export async function detectBrowserCapabilities() {
     const ua = navigator.userAgent || "";
@@ -135,6 +180,8 @@ export class SignalingHubClient {
         this.registered = false;
         this.heartbeatTimer = null;
         this.reconnectTimer = null;
+        this.pathProbeTimer = null;
+        this.pathProbe = null;
     }
 
     connect(url, deviceId, ltoken) {
@@ -187,7 +234,12 @@ export class SignalingHubClient {
             if (msg.type === "registered") {
                 this.registered = true;
                 this._startHeartbeat();
+                this._requestRelayPathProbe();
                 this._emit("registered", msg);
+                return;
+            }
+            if (msg.type === "relay_path_probe") {
+                void this._probeRelayPaths(ws, msg);
                 return;
             }
             if (msg.type === "pong") return;
@@ -214,6 +266,7 @@ export class SignalingHubClient {
             if (this.ws !== ws) return;
             this.registered = false;
             this._stopHeartbeat();
+            this._stopRelayPathProbe();
             if (!this.closed) this._scheduleReconnect();
         };
         ws.onerror = () => {};
@@ -235,6 +288,34 @@ export class SignalingHubClient {
         }
     }
 
+    _requestRelayPathProbe() {
+        clearTimeout(this.pathProbeTimer);
+        if (!this.registered || !this.send({ type: "relay_path_request" })) return;
+        this.pathProbeTimer = setTimeout(() => this._requestRelayPathProbe(), 35000 + Math.random() * 10000);
+    }
+
+    async _probeRelayPaths(ws, { probeId, candidates }) {
+        if (this.pathProbe || !this.registered || typeof probeId !== "string" || probeId.length !== 36 ||
+            !Array.isArray(candidates) || candidates.length < 1 || candidates.length > 3) return;
+        const controller = new AbortController();
+        this.pathProbe = controller;
+        try {
+            const results = await Promise.all(candidates.map(candidate => measureRelayPath(candidate, controller.signal)));
+            if (this.ws === ws && this.registered && !controller.signal.aborted) {
+                this.send({ type: "relay_path_result", probeId, results });
+            }
+        } finally {
+            if (this.pathProbe === controller) this.pathProbe = null;
+        }
+    }
+
+    _stopRelayPathProbe() {
+        clearTimeout(this.pathProbeTimer);
+        this.pathProbeTimer = null;
+        this.pathProbe?.abort();
+        this.pathProbe = null;
+    }
+
     _scheduleReconnect() {
         if (this.closed || this.reconnectTimer) return;
         this.reconnectTimer = setTimeout(() => {
@@ -245,6 +326,7 @@ export class SignalingHubClient {
 
     _cleanupSocket() {
         this._stopHeartbeat();
+        this._stopRelayPathProbe();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -304,6 +386,7 @@ export class OsmiumRemoteSession {
         this.cipher = null;
         this.audioCipher = null;
         this.relayRoutes = { video: null, audio: null };
+        this.relayFailures = new Map();
         this.videoQuotaKbps = VIDEO_BITRATE_MAX_KBPS;
         this.relayQueueWaiting = false;
         this.auxClipboard = null;
@@ -311,6 +394,7 @@ export class OsmiumRemoteSession {
 
         this.videoDecoder = null;
         this.activeCodecId = 0;
+        this.videoFallback = null;
         this.waitingKeyframe = true;
         this.frameBuffers = new Map();
         this.lastCompletedFrameId = 0;
@@ -323,6 +407,7 @@ export class OsmiumRemoteSession {
         this.audioCtx = null;
         this.audioWorklet = null;
         this.audioDecoder = null;
+        this.audioPipelineStarting = false;
         this.audioMuted = !settings.audioEnabled;
         this.audioPingTimer = null;
         this.audioJitterTimer = null;
@@ -335,6 +420,8 @@ export class OsmiumRemoteSession {
         this.audioNeedFadeIn = true;
         this.audioWorkletBufferedFrames = 0;
         this.audioJitterUs = 8000;
+        this.audioPeakLateUs = 12000;
+        this.audioLastOutputEndUs = 0;
         this.audioHasLastArrival = false;
         this.audioLastArrivalUs = 0;
         this.audioLastCaptureUs = 0;
@@ -398,6 +485,7 @@ export class OsmiumRemoteSession {
             targetDeviceId: this.targetDeviceId,
             clientName: "Osmium Web",
             clientPublicKey: this.ecdh.publicKeyBase64,
+            boundAuth: true,
             enableEncryption: true,
             sameAccountConnect: this.sameAccount,
             viewOnly: this.viewOnly,
@@ -433,7 +521,9 @@ export class OsmiumRemoteSession {
                         hostPub
                     );
                     const aesKey = await deriveSessionAesKey(this.ecdh.privateKey, hostPub, this.sessionToken);
+                    let signalingAuthTag = this.authTag;
                     try {
+                        if (msg.boundAuth === true) signalingAuthTag = await bindSignalingAuthTag(aesKey, this.authTag);
                         const audioAesKey = await deriveAudioAesKey(aesKey);
                         try {
                             this.cipher = new OsmiumWireCipher(true);
@@ -451,7 +541,7 @@ export class OsmiumRemoteSession {
                         type: "connect_auth",
                         sessionId: this.sessionId,
                         targetDeviceId: this.targetDeviceId,
-                        authTag: bytesToBase64(this.authTag),
+                        authTag: bytesToBase64(signalingAuthTag),
                         candidates: [],
                         audioCandidates: [],
                         transportCaps: relayCaps
@@ -486,6 +576,17 @@ export class OsmiumRemoteSession {
                 this._emit("stage", t("stage_relay_queue", { position: msg.position, total: msg.total }));
                 break;
             }
+            case "relay_diagnosis_request": {
+                if (msg.sessionId !== this.sessionId) break;
+                const failure = this.relayFailures.get(msg.routeId);
+                if (!failure || failure.channel !== msg.channel || performance.now() - failure.at >= 30000) break;
+                this.relayFailures.delete(msg.routeId);
+                this.signaling.send({
+                    type: "relay_route_status", sessionId: this.sessionId, channel: msg.channel,
+                    routeId: msg.routeId, status: "diagnosis", reason: failure.reason
+                });
+                break;
+            }
             case "relay_fallback": {
                 const channel = msg.channel === "audio" ? "audio" : "video";
                 if (msg.unavailable) {
@@ -503,6 +604,14 @@ export class OsmiumRemoteSession {
                     break;
                 }
                 route.verified = true;
+                if (route.admissionToken) {
+                    if (route.ws?.readyState !== WebSocket.OPEN) {
+                        this._reportRelayFailure(msg.channel, route);
+                        break;
+                    }
+                    route.ws.send(JSON.stringify({ type: "relay_admission", token: route.admissionToken }));
+                    route.admissionToken = null;
+                }
                 this._relayReady(msg.channel, route);
                 break;
             }
@@ -574,14 +683,15 @@ export class OsmiumRemoteSession {
         }
     }
 
-    _openRelay(channel, offer) {
+    async _openRelay(channel, offer) {
         const current = this.relayRoutes[channel];
         if (current?.id === offer.routeId) return;
         const isAudio = channel === "audio";
         const path = isAudio ? offer.audioRelayPath : offer.relayPath;
         const token = isAudio ? offer.audioRelayToken : offer.relayToken;
         if (!/^[a-f0-9-]{36}$/.test(offer.routeId || "") || !/^[a-f0-9]{64}$/.test(token || "")) return;
-        const route = { id: offer.routeId, ws: null, verified: false, peerReady: false, ready: false, proofSent: false };
+        const route = { id: offer.routeId, ws: null, verified: false, peerReady: false, ready: false, proofSent: false,
+            lastSequence: 0n, lowestSequence: null, highestSequence: 0n, received: 0, lastLossReport: performance.now() };
         this.relayRoutes[channel] = route;
         if (current) {
             clearTimeout(current.timer);
@@ -600,17 +710,26 @@ export class OsmiumRemoteSession {
             url.searchParams.set("sessionId", this.sessionId);
             url.searchParams.set("role", "client");
             url.searchParams.set("routeId", route.id);
-            const ws = new WebSocket(url, [RELAY_PROTOCOL, "relay-auth." + token]);
+            let protocol = "relay-auth." + token;
+            if (offer.browserProof === true) {
+                const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+                if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
+                protocol = "relay-proof." + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+                route.admissionToken = token;
+            }
+            const ws = new WebSocket(url, [RELAY_PROTOCOL, protocol]);
             route.ws = ws;
             ws.binaryType = "arraybuffer";
-            route.timer = setTimeout(() => this._reportRelayFailure(channel, route), RELAY_CONNECT_TIMEOUT_MS);
-            ws.onclose = () => this._reportRelayFailure(channel, route);
+            route.timer = setTimeout(() => this._reportRelayFailure(channel, route,
+                ws.readyState === WebSocket.CONNECTING ? "relay_unreachable" : "unknown"), RELAY_CONNECT_TIMEOUT_MS);
+            ws.onclose = event => this._reportRelayFailure(channel, route,
+                event.wasClean ? "transport_closed" : "relay_unreachable");
             ws.onmessage = ({ data }) => {
                 if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
                 if (typeof data === "string") {
                     this._handleRelayControl(channel, route, data);
                 } else if (route.ready && data instanceof ArrayBuffer) {
-                    this._handleRelayBatch(channel, data);
+                    this._handleRelayBatch(channel, data, route);
                 }
             };
         } catch {
@@ -634,13 +753,17 @@ export class OsmiumRemoteSession {
     }
 
     _relayReady(channel, route) {
-        if (!route.verified || !route.peerReady || route.ready || route.failed) return;
+        if (!route.verified || !route.peerReady || route.admissionToken || route.ready || route.failed) return;
         route.ready = true;
         clearTimeout(route.timer);
         this.signaling.send({
             type: "relay_route_status", sessionId: this.sessionId, channel, routeId: route.id, status: "ready"
         });
         if (channel === "audio") {
+            this.audioJitterMap.clear();
+            this.audioHasExpectedSeq = false;
+            this.audioHasLastArrival = false;
+            this._resetAudioPlayout();
             this._sendAudioPacket(buildAudioControl(this.audioMuted));
         } else if (this.authAccepted) {
             clearTimeout(this.connectTimer);
@@ -652,8 +775,13 @@ export class OsmiumRemoteSession {
         }
     }
 
-    _reportRelayFailure(channel, route) {
+    _reportRelayFailure(channel, route, reason = "unknown") {
         if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
+        const now = performance.now();
+        for (const [id, failure] of this.relayFailures) {
+            if (now - failure.at >= 30000) this.relayFailures.delete(id);
+        }
+        if (this.relayFailures.size < 64) this.relayFailures.set(route.id, { channel, reason, at: now });
         route.failed = true;
         route.ready = false;
         clearTimeout(route.timer);
@@ -668,7 +796,7 @@ export class OsmiumRemoteSession {
         if (!sent && channel === "video") this._fail(t("rtc_err_relay_closed"));
     }
 
-    _handleRelayBatch(channel, data) {
+    _handleRelayBatch(channel, data, route) {
         const batch = new Uint8Array(data);
         const view = new DataView(data);
         let offset = 0;
@@ -678,7 +806,7 @@ export class OsmiumRemoteSession {
             if (length < 8 || length > 32768 || offset + length > batch.length) return;
             const wire = batch.subarray(offset, offset + length);
             if (channel === "audio") this._handleIncomingAudioWire(wire);
-            else this._handleIncomingWire(wire);
+            else this._handleIncomingWire(wire, route);
             offset += length;
         }
     }
@@ -702,7 +830,7 @@ export class OsmiumRemoteSession {
             (text) => this._emit("clipboardText", text)
         );
         const { width, height } = this._getDesiredResolution();
-        const fps = this.caps.allowHighFps ? Number(this.settings.fps || 60) : Math.min(60, Number(this.settings.fps || 60));
+        const fps = this._getDesiredFps();
         const bitrateKbps = this._videoBitrateKbps();
         const codecPref = this._resolveCodecPreference();
         const packet = buildAuthRequest(this.authTag, width, height, fps, bitrateKbps, codecPref, 0);
@@ -712,10 +840,31 @@ export class OsmiumRemoteSession {
     }
 
     _getDesiredResolution() {
-        const preset = String(this.settings.resolution || "native");
-        if (preset === "1080p") return { width: 1920, height: 1080 };
-        if (preset === "720p") return { width: 1280, height: 720 };
-        return { width: 0, height: 0 };
+        if (this.videoFallback) return this.videoFallback;
+        const preset = this.settings.resolution;
+        return Object.hasOwn(VIDEO_RESOLUTIONS, preset) ? VIDEO_RESOLUTIONS[preset] : { width: 0, height: 0 };
+    }
+
+    _getDesiredFps() {
+        const fps = resolveVideoFps(this.settings.fps, this.caps.allowHighFps);
+        return this.videoFallback ? Math.min(fps, this.videoFallback.fps) : fps;
+    }
+
+    _fallbackVideoMode(width, height) {
+        const longEdge = Math.max(width, height);
+        const shortEdge = Math.min(width, height);
+        const mode = longEdge > 3840 || shortEdge > 2160
+            ? { ...VIDEO_RESOLUTIONS["4K"], fps: 120 }
+            : { ...VIDEO_RESOLUTIONS["1080p"], fps: 60 };
+        if (longEdge <= 1920 && shortEdge <= 1080 && this._getDesiredFps() <= 60) return false;
+        if (this.videoFallback && this.videoFallback.width <= mode.width &&
+            this.videoFallback.fps <= mode.fps) return true;
+        const desired = this._getDesiredResolution();
+        if (desired.width > 0) mode.width = Math.min(mode.width, desired.width);
+        if (desired.height > 0) mode.height = Math.min(mode.height, desired.height);
+        this.videoFallback = mode;
+        this._updateRemoteVideoParams();
+        return true;
     }
 
     _resolveCodecPreference() {
@@ -768,11 +917,18 @@ export class OsmiumRemoteSession {
         }
     }
 
-    async _handleIncomingWire(wireBytes) {
+    async _handleIncomingWire(wireBytes, route) {
         if (!this.cipher || this.disposed) return;
         this.rxBytesWindow += wireBytes.byteLength;
         const plain = await this.cipher.decodePacket(wireBytes);
-        if (!plain || plain.length < 4) return;
+        if (!plain || plain.length < 4 || this.relayRoutes.video !== route) return;
+        const header = new DataView(wireBytes.buffer, wireBytes.byteOffset, wireBytes.byteLength);
+        const sequence = (BigInt(header.getUint16(6, true)) << 32n) | BigInt(header.getUint32(8, true));
+        if (sequence > route.lastSequence) {
+            if (route.lowestSequence === null || sequence < route.lowestSequence) route.lowestSequence = sequence;
+            if (sequence > route.highestSequence) route.highestSequence = sequence;
+            route.received++;
+        }
         const pktType = plain[0];
 
         if (pktType === APP_PKT.VIDEO_CHUNK) {
@@ -785,7 +941,8 @@ export class OsmiumRemoteSession {
                 const nowUs = Math.floor(performance.now() * 1000);
                 const rtt = (nowUs - p.timestampUs) / 1000;
                 if (rtt >= 0 && rtt < 10000) {
-                    this.rttMs = Math.round(rtt);
+                    this.rttMs = Math.max(1, Math.round(rtt));
+                    route.rttSample = this.rttMs;
                 }
                 if (p.hostTimeUs > 0) {
                     this._recordClockOffset(p.timestampUs, p.hostTimeUs, nowUs);
@@ -881,7 +1038,8 @@ export class OsmiumRemoteSession {
     }
 
     _ensureVideoDecoder(codecId, width, height) {
-        if (this.videoDecoder && this.videoDecoder.state === "configured" && this.activeCodecId === codecId) {
+        if (this.videoDecoder && this.videoDecoder.state === "configured" && this.activeCodecId === codecId &&
+            this.activeDecoderWidth === width && this.activeDecoderHeight === height) {
             return true;
         }
         if (this.videoDecoder) {
@@ -889,12 +1047,13 @@ export class OsmiumRemoteSession {
             this.videoDecoder = null;
         }
         let config;
+        const above4K = Math.max(width, height) > 3840 || Math.min(width, height) > 2160;
         if (codecId === VIDEO_CODEC.HEVC) {
-            config = { codec: "hvc1.1.6.L120.90", hevc: { format: "annexb" }, hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
+            config = { codec: above4K ? "hvc1.1.6.L186.90" : "hvc1.1.6.L120.90", hevc: { format: "annexb" }, hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
         } else if (codecId === VIDEO_CODEC.AV1) {
-            config = { codec: "av01.0.08M.08", hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
+            config = { codec: above4K ? "av01.0.18M.08" : "av01.0.08M.08", hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
         } else {
-            config = { codec: "avc1.640032", avc: { format: "annexb" }, hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
+            config = { codec: above4K ? "avc1.64003E" : "avc1.640032", avc: { format: "annexb" }, hardwareAcceleration: "prefer-hardware", optimizeForLatency: true };
         }
         if (width > 0 && height > 0) {
             config.codedWidth = width;
@@ -926,11 +1085,13 @@ export class OsmiumRemoteSession {
                 error: () => {
                     this.waitingKeyframe = true;
                     this.activeCodecId = 0;
-                    this.requestKeyframe();
+                    if (!this._fallbackVideoMode(width, height)) this.requestKeyframe();
                 }
             });
             this.videoDecoder.configure(config);
             this.activeCodecId = codecId;
+            this.activeDecoderWidth = width;
+            this.activeDecoderHeight = height;
             this.waitingKeyframe = true;
             return true;
         } catch {
@@ -939,7 +1100,13 @@ export class OsmiumRemoteSession {
     }
 
     _decodeVideoFrame(meta, data) {
-        if (!this._ensureVideoDecoder(meta.codecId, meta.width, meta.height)) return;
+        if (this.videoFallback &&
+            (Math.max(meta.width, meta.height) > this.videoFallback.width ||
+             Math.min(meta.width, meta.height) > this.videoFallback.height)) return;
+        if (!this._ensureVideoDecoder(meta.codecId, meta.width, meta.height)) {
+            this._fallbackVideoMode(meta.width, meta.height);
+            return;
+        }
         if (this.waitingKeyframe) {
             if (!meta.isKeyFrame) {
                 this._scheduleIdrRequest();
@@ -1013,14 +1180,32 @@ export class OsmiumRemoteSession {
             this.videoPresentOffsetUs = sampleOffset;
             this.hasVideoOffset = true;
         } else {
-            this.videoPresentOffsetUs += (sampleOffset - this.videoPresentOffsetUs) * 0.08;
+            const diff = sampleOffset - this.videoPresentOffsetUs;
+            this.videoPresentOffsetUs += diff / (diff < -20000 ? 4 : 12);
         }
         this.lastVideoRenderUs = localRenderUs;
     }
 
     _computeAudioTargetBufferUs() {
-        const jitterTarget = Math.min(90000, Math.max(28000, Math.round(this.audioJitterUs * 3.0 + 18000)));
-        return jitterTarget;
+        return Math.min(90000, Math.max(24000, this.audioJitterUs * 3 + 20000, this.audioPeakLateUs * 0.75 + 22000));
+    }
+
+    _expiredAudio(captureTimeUs, nowUs) {
+        const latenessUs = nowUs - captureTimeUs - this.videoPresentOffsetUs;
+        return captureTimeUs > 0 && this.hasVideoOffset && nowUs - this.lastVideoRenderUs < 500000 &&
+            latenessUs > Math.max(95000, this._computeAudioTargetBufferUs() + 38000);
+    }
+
+    _resetAudioPlayout() {
+        this.audioNeedFadeIn = true;
+        this.audioLastOutputEndUs = 0;
+        this.audioWorkletBufferedFrames = 0;
+        this.audioPlaybackRate = 1.0;
+        this.audioWorklet?.port.postMessage({ type: "reset" });
+        if (this.audioDecoder?.state === "configured") {
+            this.audioDecoder.reset();
+            this.audioDecoder.configure(OPUS_CONFIG);
+        }
     }
 
     _updateAvSyncRate(audioCaptureTimeUs) {
@@ -1040,10 +1225,10 @@ export class OsmiumRemoteSession {
             targetOffsetUs = this.clockOffsetUs + this._computeAudioTargetBufferUs() + dacLatencyUs;
             hasTarget = true;
         }
-        if (!hasTarget) return;
-
-        const avDriftUs = audioPresentOffsetUs - targetOffsetUs;
-        if (avDriftUs > 220000 && this.audioWorkletBufferedFrames > 4800) {
+        const avDriftUs = hasTarget ? audioPresentOffsetUs - targetOffsetUs : 0;
+        const targetUs = this._computeAudioTargetBufferUs();
+        if (workletBufUs > targetUs + 60000 || (workletBufUs > 20000 &&
+            !this._expiredAudio(audioCaptureTimeUs, nowUs) && this._expiredAudio(audioCaptureTimeUs, nowUs + workletBufUs))) {
             const targetFrames = Math.max(1440, Math.min(4800, Math.round((this._computeAudioTargetBufferUs() / 1e6) * 48000)));
             this.audioWorklet.port.postMessage({ type: "trim", targetFrames });
             this.audioWorkletBufferedFrames = targetFrames;
@@ -1058,12 +1243,10 @@ export class OsmiumRemoteSession {
             desiredRate = Math.max(0.985, Math.min(1.015, desiredRate));
         }
 
-        // Buffer safety rails so A/V sync never starves or bloats the worklet ring
-        if (this.audioWorkletBufferedFrames < 960 && desiredRate > 1.0) {
-            desiredRate = 1.0;
-        } else if (this.audioWorkletBufferedFrames > 7680 && desiredRate < 1.0) {
-            desiredRate = 1.0;
-        }
+        const reserveUs = Math.max(20000, targetUs - 12000);
+        if (workletBufUs < reserveUs) desiredRate = Math.max(0.982, 1 - (reserveUs - workletBufUs) / 1600000);
+        else if (desiredRate > 1.0) desiredRate = Math.min(desiredRate, 1 + (workletBufUs - reserveUs) / 1800000);
+        else if (workletBufUs > targetUs + 22000) desiredRate = Math.min(1.018, 1 + (workletBufUs - targetUs) / 3000000);
 
         this.audioPlaybackRate += (desiredRate - this.audioPlaybackRate) * 0.15;
         if (Math.abs(this.audioPlaybackRate - 1.0) < 0.0004) {
@@ -1073,10 +1256,16 @@ export class OsmiumRemoteSession {
     }
 
     async _ensureAudioPipeline() {
-        if (!this.caps.canAudioDecode || this.audioMuted || this.audioDecoder) return;
+        if (this.disposed || !this.caps.canAudioDecode || this.audioMuted || this.audioDecoder || this.audioPipelineStarting) return;
+        this.audioPipelineStarting = true;
         try {
-            this.audioCtx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
-            await this.audioCtx.audioWorklet.addModule(WORKLET_SCRIPT_URL);
+            const context = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+            this.audioCtx = context;
+            await context.audioWorklet.addModule(WORKLET_SCRIPT_URL);
+            if (this.disposed || this.audioMuted) {
+                if (context.state !== "closed") await context.close();
+                return;
+            }
             this.audioWorklet = new AudioWorkletNode(this.audioCtx, "osmium-pcm-player", {
                 numberOfInputs: 0,
                 numberOfOutputs: 1,
@@ -1091,7 +1280,8 @@ export class OsmiumRemoteSession {
             this.audioDecoder = new AudioDecoder({
                 output: (audioData) => {
                     try {
-                        if (!this.audioWorklet || this.audioMuted) return;
+                        if (!this.audioWorklet || this.audioMuted ||
+                            this._expiredAudio(audioData.timestamp, performance.now() * 1000)) return;
                         const frames = audioData.numberOfFrames;
                         const left = new Float32Array(frames);
                         const right = new Float32Array(frames);
@@ -1119,28 +1309,43 @@ export class OsmiumRemoteSession {
                         if (audioData.timestamp > 0) {
                             this._updateAvSyncRate(audioData.timestamp);
                         }
-                        const fadeIn = this.audioNeedFadeIn;
+                        const gapUs = this.audioLastOutputEndUs && audioData.timestamp > 0
+                            ? audioData.timestamp - this.audioLastOutputEndUs : 0;
+                        const gapFrames = gapUs >= 10000 && gapUs <= 45000 ? Math.round(gapUs * 0.048) : 0;
+                        this.audioLastOutputEndUs = audioData.timestamp > 0 ? audioData.timestamp + frames / 0.048 : 0;
+                        const fadeIn = this.audioNeedFadeIn && !gapFrames;
                         this.audioNeedFadeIn = false;
                         this.audioWorkletBufferedFrames = Math.min(32768, this.audioWorkletBufferedFrames + frames);
-                        this.audioWorklet.port.postMessage({ type: "pcm", left, right, fadeIn }, [left.buffer, right.buffer]);
+                        const targetFrames = Math.round(this._computeAudioTargetBufferUs() * 0.048);
+                        this.audioWorklet.port.postMessage({ type: "pcm", left, right, fadeIn, gapFrames, targetFrames }, [left.buffer, right.buffer]);
                     } catch {} finally {
                         audioData.close();
                     }
                 },
                 error: () => {}
             });
-            this.audioDecoder.configure({
-                codec: "opus",
-                sampleRate: 48000,
-                numberOfChannels: 2
-            });
-        } catch {}
+            this.audioDecoder.configure(OPUS_CONFIG);
+        } catch {
+            try { this.audioDecoder?.close(); } catch {}
+            this.audioDecoder = null;
+            this.audioWorklet?.disconnect();
+            this.audioWorklet = null;
+            this.audioCtx?.close().catch(() => {});
+        } finally {
+            this.audioPipelineStarting = false;
+        }
     }
 
     _enqueueAudioFrame(plain) {
         if (!this.caps.canAudioDecode || this.audioMuted) return;
         const frame = parseAudioFrame(plain);
         if (!frame || !frame.payload || frame.payload.byteLength === 0) return;
+        const nowUs = Math.floor(performance.now() * 1000);
+        const isStreamStart = (frame.flags & AUDIO_FLAG.STREAM_START) !== 0;
+        const diff = (frame.sequence - this.audioExpectedSeq) | 0;
+        if (this.audioHasExpectedSeq && diff < 0 && (!isStreamStart || frame.captureTimeUs <= this.audioLastCaptureUs)) return;
+        if (this.audioJitterMap.has(frame.sequence)) return;
+        if (this._expiredAudio(frame.captureTimeUs, nowUs)) return;
 
         if (!this.audioDecoder) {
             this._ensureAudioPipeline();
@@ -1149,38 +1354,29 @@ export class OsmiumRemoteSession {
             this.audioCtx.resume().catch(() => {});
         }
 
-        const nowUs = Math.floor(performance.now() * 1000);
-        if (this.audioHasLastArrival && frame.captureTimeUs > this.audioLastCaptureUs) {
+        if (!isStreamStart && this.audioHasLastArrival && frame.captureTimeUs > this.audioLastCaptureUs) {
             const dArrival = nowUs - this.audioLastArrivalUs;
             const dCapture = frame.captureTimeUs - this.audioLastCaptureUs;
-            const d = Math.abs(dArrival - dCapture);
-            if (d < 250000) {
-                this.audioJitterUs += (d - this.audioJitterUs) / 16.0;
+            if (dCapture < 250000) {
+                const lateUs = dArrival - dCapture;
+                this.audioJitterUs += (Math.min(150000, Math.abs(lateUs)) - this.audioJitterUs) / 16;
+                this.audioPeakLateUs = Math.max(this.audioPeakLateUs * 0.985, Math.min(90000, lateUs * 0.7));
             }
         }
-        this.audioHasLastArrival = true;
-        this.audioLastArrivalUs = nowUs;
-        this.audioLastCaptureUs = frame.captureTimeUs;
+        if (!this.audioHasLastArrival || frame.captureTimeUs > this.audioLastCaptureUs) {
+            this.audioHasLastArrival = true;
+            this.audioLastArrivalUs = nowUs;
+            this.audioLastCaptureUs = frame.captureTimeUs;
+        }
 
-        const isStreamStart = (frame.flags & AUDIO_FLAG.STREAM_START) !== 0;
-        if (isStreamStart || !this.audioHasExpectedSeq) {
+        if (isStreamStart || !this.audioHasExpectedSeq || diff > 8) {
+            if (isStreamStart || (this.audioHasExpectedSeq && diff > 8)) this._resetAudioPlayout();
             this.audioJitterMap.clear();
             this.audioExpectedSeq = frame.sequence;
             this.audioHasExpectedSeq = true;
             this.audioPriming = true;
             this.audioFirstArrivalUs = nowUs;
             this.audioNeedFadeIn = true;
-        } else {
-            const diff = (frame.sequence - this.audioExpectedSeq) | 0;
-            if (diff < -2 || diff > 50) {
-                // Big discontinuity or old late frame
-                if (diff < -2) return;
-                this.audioJitterMap.clear();
-                this.audioExpectedSeq = frame.sequence;
-                this.audioPriming = true;
-                this.audioFirstArrivalUs = nowUs;
-                this.audioNeedFadeIn = true;
-            }
         }
 
         if (!this.audioJitterMap.has(frame.sequence)) {
@@ -1189,37 +1385,37 @@ export class OsmiumRemoteSession {
                 captureTimeUs: frame.captureTimeUs,
                 flags: frame.flags,
                 payload: new Uint8Array(frame.payload),
-                redundantPayload: frame.redundantPayload ? new Uint8Array(frame.redundantPayload) : null,
                 arrivalUs: nowUs
             });
         }
 
         // Recover immediate predecessor from piggybacked redundancy if missing
-        if (frame.redundantPayload && frame.redundantPayload.byteLength > 0 && frame.sequence > 0) {
+        if (!isStreamStart && frame.redundantPayload?.byteLength && frame.sequence > 0) {
             const prevSeq = (frame.sequence - 1) >>> 0;
             const prevDiff = (prevSeq - this.audioExpectedSeq) | 0;
             if (prevDiff >= 0 && !this.audioJitterMap.has(prevSeq)) {
+                const durationUs = frame.sampleRate && frame.sampleCount
+                    ? Math.max(2500, Math.min(120000, frame.sampleCount * 1e6 / frame.sampleRate)) : 20000;
                 this.audioJitterMap.set(prevSeq, {
                     sequence: prevSeq,
-                    captureTimeUs: frame.captureTimeUs > 20000 ? frame.captureTimeUs - 20000 : 0,
+                    captureTimeUs: Math.max(0, frame.captureTimeUs - durationUs),
                     flags: 0,
                     payload: new Uint8Array(frame.redundantPayload),
-                    redundantPayload: null,
                     arrivalUs: nowUs
                 });
             }
         }
 
-        while (this.audioJitterMap.size > 24) {
-            let minSeq = Infinity;
-            for (const k of this.audioJitterMap.keys()) {
-                if (k < minSeq) minSeq = k;
-            }
-            if (minSeq === Infinity) break;
-            this.audioJitterMap.delete(minSeq);
-            if (((this.audioExpectedSeq - minSeq) | 0) <= 0) {
-                this.audioExpectedSeq = (minSeq + 1) >>> 0;
-            }
+        const maxAgeUs = this._computeAudioTargetBufferUs() + 60000;
+        const frames = [...this.audioJitterMap.values()].sort((a, b) => (a.sequence - b.sequence) | 0);
+        let first = 0;
+        while (first + 1 < frames.length && (frames.length - first > Math.max(6, Math.ceil(maxAgeUs / 20000)) ||
+            (frames[first].captureTimeUs > 0 && this.audioLastCaptureUs - frames[first].captureTimeUs > maxAgeUs))) {
+            this.audioJitterMap.delete(frames[first++].sequence);
+        }
+        if (first) {
+            this.audioExpectedSeq = frames[first].sequence;
+            this._resetAudioPlayout();
         }
 
         this._pumpAudioJitterBuffer();
@@ -1269,7 +1465,9 @@ export class OsmiumRemoteSession {
         }
 
         const maxWaitUs = Math.min(70000, Math.max(24000, Math.round(this.audioJitterUs * 2.5 + 16000)));
-        for (let iter = 0; iter < 6; iter++) {
+        let bufferedUs = this.audioWorkletBufferedFrames / 0.048 + this.audioDecoder.decodeQueueSize * 20000;
+        const maxFeedUs = this._computeAudioTargetBufferUs() + 20000;
+        for (let iter = 0; iter < 4 && bufferedUs < maxFeedUs && this.audioDecoder.decodeQueueSize < 3; iter++) {
             const exact = this.audioJitterMap.get(this.audioExpectedSeq);
             if (exact) {
                 this.audioJitterMap.delete(this.audioExpectedSeq);
@@ -1277,6 +1475,12 @@ export class OsmiumRemoteSession {
                 this.audioLastPopUs = nowUs;
                 this.audioStatsExpected++;
                 this._decodeOpusBytes(exact.payload, exact.captureTimeUs);
+                bufferedUs += 20000;
+                if (exact.flags & AUDIO_FLAG.SILENCE_END) {
+                    this.audioHasExpectedSeq = false;
+                    this.audioPriming = true;
+                    break;
+                }
                 continue;
             }
             if (this.audioJitterMap.size === 0) break;
@@ -1294,10 +1498,10 @@ export class OsmiumRemoteSession {
             if (nextSeq < 0) break;
             const nextSlot = this.audioJitterMap.get(nextSeq);
             const waitedUs = nowUs - this.audioLastPopUs;
-            if (waitedUs < maxWaitUs && this.audioJitterMap.size < 4) {
+            if (waitedUs < maxWaitUs && bufferedUs > 12000 && this.audioJitterMap.size < 4) {
                 break;
             }
-            // Gap exceeded jitter budget: skip lost frame(s) and fade in next clean frame
+            // Reserve the missed position once. Timestamped PCM can bridge a short gap.
             this.audioStatsExpected++;
             this.audioStatsLost++;
             this.audioNeedFadeIn = true;
@@ -1316,7 +1520,7 @@ export class OsmiumRemoteSession {
         this.audioJitterMap.clear();
         this.audioHasExpectedSeq = false;
         this.audioPriming = true;
-        this.audioNeedFadeIn = true;
+        this._resetAudioPlayout();
         if (this.audioWorklet) {
             this.audioWorklet.port.postMessage({ type: "mute", muted: this.audioMuted });
         }
@@ -1363,6 +1567,7 @@ export class OsmiumRemoteSession {
     }
 
     updateVideoParams({ resolution, fps, bitrateKbps }) {
+        if (resolution !== this.settings.resolution || fps !== this.settings.fps) this.videoFallback = null;
         this.settings.resolution = resolution;
         this.settings.fps = fps;
         this.settings.bitrateKbps = bitrateKbps;
@@ -1371,9 +1576,7 @@ export class OsmiumRemoteSession {
 
     _updateRemoteVideoParams() {
         const { width, height } = this._getDesiredResolution();
-        const fps = Number(this.settings.fps || 60);
-        const cappedFps = this.caps.allowHighFps ? fps : Math.min(60, fps);
-        this._sendAppPacket(buildControlVideoParams(width, height, cappedFps, this._videoBitrateKbps(), 0, 0));
+        this._sendAppPacket(buildControlVideoParams(width, height, this._getDesiredFps(), this._videoBitrateKbps(), 0, 0));
     }
 
     sendSystemAction(actionId) {
@@ -1404,10 +1607,12 @@ export class OsmiumRemoteSession {
 
     _startLoopsAndInput() {
         this.pingTimer = setInterval(() => {
-            if (!this.disposed) {
-                this._sendAppPacket(buildPing(Math.floor(performance.now() * 1000)));
-            }
-        }, 1500);
+            const route = this.relayRoutes.video;
+            if (this.disposed || !route?.ready) return;
+            const rtt = route.rttSample ?? 0;
+            route.rttSample = 0;
+            this._sendAppPacket(buildPing(Math.floor(performance.now() * 1000), rtt, route.lossPermille ?? 0));
+        }, 350);
 
         this.audioPingTimer = setInterval(() => {
             if (!this.disposed) {
@@ -1427,6 +1632,29 @@ export class OsmiumRemoteSession {
 
         this.statsTimer = setInterval(() => {
             if (this.disposed) return;
+            const route = this.relayRoutes.video;
+            if (route?.ready && performance.now() - route.lastLossReport >= 1900) {
+                route.lastLossReport = performance.now();
+                if (route.lowestSequence !== null) {
+                    const baseline = route.lastSequence === 0n ? route.lowestSequence - 1n : route.lastSequence;
+                    const expected = Number(route.highestSequence - baseline);
+                    if (expected > 0 && expected <= 65536) {
+                        const loss = Math.max(0, (expected - route.received) / expected);
+                        route.lossPermille = loss * 1000;
+                        this.signaling.send({
+                            type: "relay_route_status", sessionId: this.sessionId, channel: "video",
+                            routeId: route.id, status: "quality", loss: loss * 100
+                        });
+                    } else {
+                        route.lossPermille = 0;
+                    }
+                    route.lastSequence = route.highestSequence;
+                    route.lowestSequence = null;
+                    route.received = 0;
+                } else {
+                    route.lossPermille = 0;
+                }
+            }
             const fps = this.decodedFramesWindow;
             const mbps = (this.rxBytesWindow * 8) / 1000000;
             this.decodedFramesWindow = 0;
