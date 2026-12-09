@@ -1,3 +1,4 @@
+import { WEB_CLIENT_VERSION } from "../src/web-config.js";
 import { t } from "./i18n.js";
 import {
     APP_PKT,
@@ -39,7 +40,6 @@ import {
     parseHostStatusJson
 } from "./protocol.js";
 
-const WEB_CLIENT_VERSION = "1.1.1";
 const WORKLET_SCRIPT_URL = (typeof document !== "undefined" && document.currentScript && document.currentScript.src)
     ? new URL(document.currentScript.src).pathname
     : "/audio-worklet.js";
