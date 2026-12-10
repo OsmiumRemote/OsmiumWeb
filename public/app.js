@@ -214,6 +214,9 @@ function applyLanguage(pref) {
 let toastTimer = null;
 function showToast(message, durationMs = 3200) {
     const el = $("toast");
+    const fullscreen = document.fullscreenElement;
+    const hostRoot = fullscreen && !fullscreen.classList.contains("hidden") ? fullscreen : document.body;
+    if (el.parentNode !== hostRoot) hostRoot.appendChild(el);
     el.textContent = message;
     el.classList.remove("hidden");
     el.style.animation = "none";
@@ -2292,6 +2295,15 @@ function startRemoteSession(opts) {
     $("session-toolbar-wrap").classList.remove("collapsed");
     $("session-view").classList.remove("hidden");
 
+    let windowsFpsLimit = null;
+    let shownWindowsFpsLimit = null;
+    const showWindowsFpsLimitNotice = () => {
+        const limit = windowsFpsLimit;
+        if (state.session !== session || !session.established || !limit || limit === shownWindowsFpsLimit) return;
+        shownWindowsFpsLimit = limit;
+        showToast(t("toast_windows_fps_limit", { requested: limit.requested, limit: limit.max }), 4200);
+    };
+
     const session = new OsmiumRemoteSession({
         signaling: state.signaling,
         canvas,
@@ -2306,6 +2318,7 @@ function startRemoteSession(opts) {
             },
             established: () => {
                 $("session-loading").classList.add("hidden");
+                showWindowsFpsLimitNotice();
                 if (!opts.viewOnly && state.settings.relativeMouse && state.caps.hasPointerLock) {
                     session.setRelativeMouse(true);
                 }
@@ -2315,6 +2328,15 @@ function startRemoteSession(opts) {
                 $("tb-stats").textContent = `${dim}${st.fps}${t("stats_fps_unit")} · ${st.rttMs}ms`;
             },
             hostStatus: (hs) => {
+                const limit = hs.windowsFpsLimit;
+                if (!Number.isInteger(limit?.requested) || !Number.isInteger(limit?.max) ||
+                    limit.max <= 0 || limit.requested <= limit.max) {
+                    windowsFpsLimit = null;
+                    shownWindowsFpsLimit = null;
+                } else if (limit.requested !== windowsFpsLimit?.requested || limit.max !== windowsFpsLimit?.max) {
+                    windowsFpsLimit = limit;
+                    showWindowsFpsLimitNotice();
+                }
                 const sel = $("tb-display-select");
                 const displays = Array.isArray(hs.displays) ? hs.displays : [];
                 if (displays.length > 1) {
