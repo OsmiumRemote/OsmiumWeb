@@ -653,7 +653,7 @@ export class OsmiumRemoteSession {
 
     _mapRejectReason(code, cooldownMs) {
         const s = String(code || "");
-        if (s === "4023" || s === "VERSION_UNSUPPORTED") return t("rtc_err_version_incompatible");
+        if (s === "4023" || s === "VERSION_UNSUPPORTED" || s === "VERSION_INCOMPATIBLE") return t("rtc_err_version_incompatible");
         if (s === "INVALID_ACCESS_CODE") return t("reject_invalid_code");
         if (s === "USER_DECLINED") return t("reject_declined");
         if (s === "HOST_BUSY") return t("reject_busy");

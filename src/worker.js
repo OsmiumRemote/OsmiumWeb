@@ -278,7 +278,7 @@ async function upstreamFetch(env, signalingOrigin, path, init = {}) {
               method: init.method || "GET",
               headers,
               body: init.body,
-              signal: AbortSignal.timeout(15000)
+              signal: AbortSignal.timeout(init.timeoutMs ?? 15_000)
           });
     let json = null;
     try {
@@ -1465,7 +1465,8 @@ async function handleWebApi(request, env, url) {
         }, 200, signalingOrigin, outCookies);
     }
 
-    if (pathname === "/web-api/devices/power" && method === "POST") {
+    const isDeviceUpdate = pathname === "/web-api/devices/update";
+    if ((pathname === "/web-api/devices/power" || isDeviceUpdate) && method === "POST") {
         const active = await resolveActiveSession(env, cookies, signalingOrigin, isSecure, false);
         if (!active.ok) {
             return jsonResponse({ ok: false, code: 2001 }, 401, signalingOrigin, active.clearCookie ? [active.clearCookie] : []);
@@ -1474,35 +1475,33 @@ async function handleWebApi(request, env, url) {
         if (!timingSafeEqual(csrfHeader, active.sess.csrfToken)) {
             return jsonResponse({ ok: false, code: 2001 }, 403, signalingOrigin);
         }
-        const body = await readJsonPayload(request, 4096);
+        const body = await readJsonPayload(request, isDeviceUpdate ? 512 : 4096);
         if (!body) return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
         const targetId = typeof body.device_id === "string" ? body.device_id.replace(/\s+/g, "") : "";
         const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
-        if (!/^\d{6,12}$/.test(targetId) || (action !== "wake" && action !== "shutdown" && action !== "restart")) {
+        const validOperation = isDeviceUpdate ? Object.keys(body).length === 1 : ["wake", "shutdown", "restart"].includes(action);
+        if (!/^\d{6,12}$/.test(targetId) || !validOperation) {
             return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
         }
         const outCookies = active.rotatedCookie ? [active.rotatedCookie] : [];
-        let res = await upstreamFetch(env, signalingOrigin, "/api/account/devices/power", {
+        const apiPath = isDeviceUpdate ? "/api/account/devices/update" : "/api/account/devices/power";
+        const payload = isDeviceUpdate ? { device_id: targetId } : { device_id: targetId, action };
+        const send = (ltoken) => upstreamFetch(env, signalingOrigin, apiPath, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
-                "X-LToken": active.ltoken
+                "X-LToken": ltoken
             },
-            body: JSON.stringify({ device_id: targetId, action })
+            body: JSON.stringify(payload),
+            timeoutMs: isDeviceUpdate ? 20_000 : undefined
         });
+        let res = await send(active.ltoken);
         if (res.status === 401 || res.status === 403) {
             if (res.json?.code === 2001) {
                 const refreshed = await resolveActiveSession(env, cookies, signalingOrigin, isSecure, true);
                 if (refreshed.ok) {
                     if (refreshed.rotatedCookie) outCookies.push(refreshed.rotatedCookie);
-                    res = await upstreamFetch(env, signalingOrigin, "/api/account/devices/power", {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "X-LToken": refreshed.ltoken
-                        },
-                        body: JSON.stringify({ device_id: targetId, action })
-                    });
+                    res = await send(refreshed.ltoken);
                 }
             }
         }

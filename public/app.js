@@ -76,7 +76,8 @@ const state = {
     pendingCaptchaContext: null,
     session: null,
     lastClipboardFromHost: "",
-    powerBusy: false
+    powerBusy: false,
+    remoteUpdateBusy: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -2116,6 +2117,14 @@ function renderDevices() {
                     onClick: () => confirmPowerAction(dev, "shutdown")
                 });
             }
+            if (online && dev.supports_remote_update === true && !state.user?.locked) {
+                if (menuItems.length > 0) menuItems.push({ separator: true });
+                menuItems.push({
+                    label: t("remote_update"),
+                    disabled: state.remoteUpdateBusy,
+                    onClick: () => confirmDeviceUpdate(dev)
+                });
+            }
             if (menuItems.length > 0) menuItems.push({ separator: true });
             menuItems.push({
                 label: t("menu_copy_id"),
@@ -2234,6 +2243,43 @@ async function executePowerAction(dev, action) {
     } finally {
         state.powerBusy = false;
         renderDevices();
+    }
+}
+
+function confirmDeviceUpdate(dev) {
+    const userId = state.user?.user_id;
+    if (!userId || state.remoteUpdateBusy) return;
+    openDialog({
+        title: t("remote_update"),
+        bodyNode: t("remote_update_confirm", { name: dev.device_name || formatDeviceId(dev.device_id) }),
+        actions: [
+            { label: t("btn_cancel") },
+            {
+                label: t("remote_update"),
+                className: "win-btn accent",
+                onClick: () => requestDeviceUpdate(dev.device_id, userId)
+            }
+        ]
+    });
+}
+
+async function requestDeviceUpdate(deviceId, userId) {
+    if (state.remoteUpdateBusy || state.user?.user_id !== userId) return;
+    state.remoteUpdateBusy = true;
+    try {
+        const res = await apiRequest("/web-api/devices/update", {
+            method: "POST",
+            csrf: true,
+            body: { device_id: deviceId }
+        });
+        if (state.user?.user_id !== userId) return;
+        const status = (res.ok && res.json?.ok) ? res.json.data?.status : "failed";
+        const known = ["started", "current", "busy", "unavailable", "unconfirmed"].includes(status);
+        showToast(t(`remote_update_${known ? status : "failed"}`));
+    } catch {
+        if (state.user?.user_id === userId) showToast(t("remote_update_unconfirmed"));
+    } finally {
+        state.remoteUpdateBusy = false;
     }
 }
 
