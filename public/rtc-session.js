@@ -1,4 +1,4 @@
-import { WEB_CLIENT_VERSION } from "../src/web-config.js";
+import { VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normalizeVideoResolution } from "../src/web-config.js";
 import { t } from "./i18n.js";
 import {
     APP_PKT,
@@ -863,10 +863,7 @@ export class OsmiumRemoteSession {
     }
 
     _getDesiredResolution() {
-        const preset = String(this.settings.resolution || "native");
-        if (preset === "1080p") return { width: 1920, height: 1080 };
-        if (preset === "720p") return { width: 1280, height: 720 };
-        return { width: 0, height: 0 };
+        return VIDEO_RESOLUTIONS[normalizeVideoResolution(this.settings.resolution)];
     }
 
     _resolveCodecPreference() {

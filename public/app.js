@@ -1,4 +1,4 @@
-import { DEFAULT_SIGNALING_URL, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS } from "../src/web-config.js";
+import { DEFAULT_SIGNALING_URL, DEFAULT_VIDEO_RESOLUTION, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS, normalizeVideoResolution } from "../src/web-config.js";
 import {
     setLocale,
     getLocale,
@@ -16,7 +16,7 @@ const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
 
 const DEFAULT_SETTINGS = {
-    resolution: "native",
+    resolution: DEFAULT_VIDEO_RESOLUTION,
     fps: 60,
     bitrateKbps: 8000,
     codec: 1,
@@ -88,6 +88,7 @@ function loadSettings() {
         if (!raw) return { ...DEFAULT_SETTINGS };
         const parsed = JSON.parse(raw);
         const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+        merged.resolution = normalizeVideoResolution(merged.resolution);
         if (![4000, 6000, VIDEO_BITRATE_MAX_KBPS].includes(Number(merged.bitrateKbps))) {
             merged.bitrateKbps = VIDEO_BITRATE_MAX_KBPS;
         }
@@ -2591,7 +2592,7 @@ function openQuickQualityDialog() {
         return { row, sel };
     };
 
-    const resOpts = [["native", t("opt_res_native")], ...Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value])];
+    const resOpts = Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value]);
     const resCtl = makeSelect(t("set_res_title"), resOpts, state.settings.resolution);
     const fpsOpts = VIDEO_FPS_OPTIONS.filter((fps) => fps <= 60 || state.caps?.allowHighFps)
         .map((fps) => [String(fps), t(`opt_fps_${fps}`)]);

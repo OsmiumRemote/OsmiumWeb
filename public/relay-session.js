@@ -1,4 +1,4 @@
-import { VIDEO_BITRATE_MAX_KBPS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, resolveVideoFps } from "../src/web-config.js";
+import { VIDEO_BITRATE_MAX_KBPS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normalizeVideoResolution, resolveVideoFps } from "../src/web-config.js";
 import { t } from "./i18n.js";
 import {
     APP_PKT,
@@ -841,8 +841,7 @@ export class OsmiumRemoteSession {
 
     _getDesiredResolution() {
         if (this.videoFallback) return this.videoFallback;
-        const preset = this.settings.resolution;
-        return Object.hasOwn(VIDEO_RESOLUTIONS, preset) ? VIDEO_RESOLUTIONS[preset] : { width: 0, height: 0 };
+        return VIDEO_RESOLUTIONS[normalizeVideoResolution(this.settings.resolution)];
     }
 
     _getDesiredFps() {
