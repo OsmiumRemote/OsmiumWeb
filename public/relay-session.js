@@ -460,6 +460,7 @@ export class OsmiumRemoteSession {
     }
 
     async start({ targetDeviceId, accessCode, sameAccount, viewOnly, hostName }) {
+        this.hostStatus = null;
         this.targetDeviceId = String(targetDeviceId || "").replace(/\D/g, "");
         this.accessCode = String(accessCode || "");
         this.sameAccount = Boolean(sameAccount);
@@ -967,7 +968,7 @@ export class OsmiumRemoteSession {
             return;
         }
         if (pktType === APP_PKT.HOST_STATUS_JSON) {
-            const status = parseHostStatusJson(plain);
+            const status = parseHostStatusJson(plain, this.hostStatus);
             if (status) {
                 this.hostStatus = status;
                 this._emit("hostStatus", status);

@@ -519,10 +519,22 @@ export function parseAudioFrame(plain) {
     };
 }
 
-export function parseHostStatusJson(plain) {
+export function parseHostStatusJson(plain, previous = null) {
     if (!plain || plain.length <= 4) return null;
     try {
-        return JSON.parse(textDec.decode(plain.subarray(4)));
+        const status = JSON.parse(textDec.decode(plain.subarray(4)));
+        const last = previous?.displayFirstFrameId >>> 0;
+        const first = status?.displayFirstFrameId >>> 0;
+        if (last && (!first || ((first - last) | 0) < 0)) return null;
+        const screens = status?.displays;
+        if (Array.isArray(screens) && screens.length < 2 &&
+            status.desktopPair?.available === true && status.keyboard?.protocol === 1 &&
+            !status.extendedDisplay && !status.sessionVirtualDisplay?.exclusive &&
+            [0, 1].includes(status.activeDisplayIndex) &&
+            screens.every(screen => screen?.index === 0 || screen?.index === 1)) {
+            status.displays = [0, 1].map(index => screens.find(screen => screen.index === index) ?? { index });
+        }
+        return status;
     } catch {
         return null;
     }
