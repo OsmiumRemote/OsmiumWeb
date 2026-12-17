@@ -399,6 +399,20 @@ async function handleWebApi(request, env, url) {
     const method = request.method.toUpperCase();
     const pathname = url.pathname;
 
+    if (method === "GET" && pathname === "/web-api/legal") {
+        try {
+            const result = await upstreamFetch(env, signalingOrigin, "/api/legal");
+            if (result.ok && result.json?.ok) return jsonResponse(result.json, 200, signalingOrigin);
+        } catch {}
+        return jsonResponse({ ok: false, code: 5001 }, 503, signalingOrigin);
+    }
+    if (method === "GET" && /^\/web-api\/legal\/(terms|privacy|recipients|cross-border)$/.test(pathname)) {
+        const target = new URL(pathname.replace("/web-api/", "/api/"), signalingOrigin);
+        const hash = url.searchParams.get("v");
+        if (/^[a-f0-9]{64}$/.test(hash || "")) target.searchParams.set("v", hash);
+        return Response.redirect(target.href, 302);
+    }
+
     const cookieKey = await getCookieAesKey(env);
     if (!cookieKey) {
         return jsonResponse({ ok: false, code: 5002 }, 503, signalingOrigin);
@@ -409,6 +423,15 @@ async function handleWebApi(request, env, url) {
     }
 
     const cookies = parseCookies(request);
+    const agreementHeaders = {};
+    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/create|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
+        for (const name of ["X-Osmium-Terms", "X-Osmium-Privacy"]) {
+            const value = request.headers.get(name);
+            if (!/^[0-9a-f]{64}$/.test(value || ""))
+                return jsonResponse({ ok: false, code: 1016 }, 428, signalingOrigin);
+            agreementHeaders[name] = value;
+        }
+    }
 
     if (pathname === "/web-api/auth/providers" && method === "GET") {
         try {
@@ -445,7 +468,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/login", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     email,
                     password,
@@ -516,7 +539,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/login/2fa/verify", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     two_fa_token: twoFa.twoFaToken,
                     code
@@ -587,7 +610,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/login/key", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     login_key: loginKey,
                     device_id: dev.deviceId,
@@ -662,7 +685,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/qr/create", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     device_id: dev.deviceId,
                     device_name: "Osmium Web",
@@ -923,7 +946,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/oauth/start", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     provider,
                     platform: "web",
@@ -1241,7 +1264,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/recovery-login/send-code", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     recovery_token: rec.recoveryToken,
                     confirm_email: confirmEmail
@@ -1295,7 +1318,7 @@ async function handleWebApi(request, env, url) {
         try {
             const res = await upstreamFetch(env, signalingOrigin, "/api/auth/recovery-login/confirm", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...agreementHeaders },
                 body: JSON.stringify({
                     recovery_token: rec.recoveryToken,
                     confirm_email: confirmEmail,

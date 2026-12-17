@@ -35,6 +35,9 @@ const state = {
     settings: loadSettings(),
     recentIds: loadRecentIds(),
     providersAvailable: false,
+    authBusy: false,
+    agreements: null,
+    agreementRequest: 0,
     providers: [],
     user: null,
     csrfToken: "",
@@ -173,6 +176,7 @@ function renderOAuthButtons() {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "ms-oauth-btn";
+        btn.disabled = !agreementsAccepted() || state.authBusy;
         btn.innerHTML = `${providerIconSvg(p)}<span>${labels[p]}</span>`;
         btn.onclick = () => startOAuthLogin(p);
         wrap.appendChild(btn);
@@ -238,6 +242,7 @@ function formatDeviceId(raw) {
 
 function mapApiError(code) {
     const c = Number(code);
+    if (c === 1016) return t("legal_changed");
     if (c === 1004) return t("api_1004");
     if (c === 1005) return t("api_1005");
     if (c === 1006) return t("api_1006");
@@ -288,8 +293,72 @@ function renderAvatar(container, user) {
     container.textContent = ch || "O";
 }
 
+function agreementsAccepted() {
+    return Boolean(state.agreements && $("agree-terms").checked && $("agree-privacy").checked);
+}
+
+function syncAgreements() {
+    const accepted = agreementsAccepted();
+    setLoginFormDisabled(state.authBusy);
+    $("qr-consent").classList.toggle("hidden", accepted);
+    if (!accepted) {
+        stopWebQrLogin(true);
+        $("qr-canvas").getContext("2d").clearRect(0, 0, 360, 360);
+        $("qr-countdown").classList.add("hidden");
+        $("btn-qr-refresh").disabled = true;
+        $("qr-status-text").textContent = "";
+        $("qr-loading").classList.add("hidden");
+        $("qr-overlay").classList.add("hidden");
+    } else {
+        $("legal-status").textContent = "";
+        startWebQrLogin();
+    }
+}
+
+async function loadAgreements(changed = false) {
+    const generation = ++state.agreementRequest;
+    state.agreements = null;
+    for (const id of ["agree-terms", "agree-privacy"]) {
+        $(id).checked = false;
+        $(id).disabled = true;
+    }
+    $("legal-status").textContent = changed ? t("legal_changed") : "";
+    $("legal-retry").classList.add("hidden");
+    syncAgreements();
+    try {
+        const result = await apiRequest("/web-api/legal");
+        if (generation !== state.agreementRequest || state.user) return;
+        const data = result.json?.data;
+        if (!result.ok || !result.json?.ok || !Array.isArray(data?.documents)) throw new Error();
+        for (const link of document.querySelectorAll("[data-legal]")) {
+            const id = link.dataset.legal;
+            const doc = data.documents.find(item => item.id === id);
+            if (!/^[a-f0-9]{64}$/.test(doc?.hash || "") ||
+                ((id === "terms" || id === "privacy") && doc.hash !== data[id])) throw new Error();
+            link.href = "/web-api/legal/" + id + "?v=" + doc.hash;
+        }
+        state.agreements = data;
+        setLoginFormDisabled(state.authBusy);
+    } catch {
+        if (generation !== state.agreementRequest) return;
+        $("legal-status").textContent = t("legal_failed");
+        $("legal-retry").classList.remove("hidden");
+    }
+}
+
 async function apiRequest(path, { method = "GET", body = null, csrf = false } = {}) {
     const headers = { Accept: "application/json" };
+    const needsAgreements = method === "POST" &&
+        /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/create|recovery\/login\/(send-code|confirm))$/.test(path);
+    const generation = state.agreementRequest;
+    if (needsAgreements) {
+        if (!agreementsAccepted()) {
+            $("legal-status").textContent = t("legal_required");
+            return { ok: false, status: 428, json: { ok: false, code: 1016 } };
+        }
+        headers["X-Osmium-Terms"] = state.agreements.terms;
+        headers["X-Osmium-Privacy"] = state.agreements.privacy;
+    }
     if (body !== null) headers["Content-Type"] = "application/json";
     if (csrf && state.csrfToken) headers["X-CSRF-Token"] = state.csrfToken;
     const resp = await fetch(path, {
@@ -300,6 +369,7 @@ async function apiRequest(path, { method = "GET", body = null, csrf = false } = 
     });
     let json = null;
     try { json = await resp.json(); } catch {}
+    if (resp.status === 428 && generation === state.agreementRequest && needsAgreements) loadAgreements(true);
     return { status: resp.status, ok: resp.ok, json };
 }
 
@@ -620,15 +690,18 @@ function setRecoveryError(msg) {
 }
 
 function setLoginFormDisabled(disabled) {
+    state.authBusy = disabled;
+    const locked = disabled || !agreementsAccepted();
+    $("agree-terms").disabled = $("agree-privacy").disabled = (disabled && state.providersAvailable) || !state.agreements;
     $("login-email").disabled = disabled;
     $("login-password").disabled = disabled;
-    $("btn-login-submit").disabled = disabled;
+    $("btn-login-submit").disabled = locked;
     $("btn-open-recovery").disabled = disabled;
     $("login-2fa-code").disabled = disabled;
-    $("btn-twofa-submit").disabled = disabled;
+    $("btn-twofa-submit").disabled = locked;
     $("btn-twofa-back").disabled = disabled;
     $("login-key-input").disabled = disabled;
-    $("btn-loginkey-submit").disabled = disabled;
+    $("btn-loginkey-submit").disabled = locked;
     $("recovery-lookup-email").disabled = disabled;
     $("recovery-confirm-email").disabled = disabled;
     $("recovery-otp").disabled = disabled;
@@ -639,7 +712,7 @@ function setLoginFormDisabled(disabled) {
     $("tab-auth-password").disabled = disabled;
     $("tab-auth-key").disabled = disabled;
     $("oauth-buttons").querySelectorAll("button").forEach((b) => {
-        b.disabled = disabled;
+        b.disabled = locked;
     });
     if (!disabled && state.inRecovery) {
         updateRecoveryCooldownUi();
@@ -1038,6 +1111,7 @@ function activateWebQrSession(qrData, gen) {
 }
 
 async function startWebQrLogin() {
+    if (!agreementsAccepted()) return;
     stopWebQrLogin(false);
     const gen = state.qrGeneration;
     applyWebQrState("loading");
@@ -1216,6 +1290,7 @@ function providerIconSvg(provider) {
 }
 
 async function loadAuthProviders() {
+    state.providersAvailable = false;
     $("auth-offline-banner").classList.add("hidden");
     $("oauth-section").classList.add("hidden");
     setLoginFormDisabled(true);
@@ -1273,6 +1348,10 @@ async function pollOAuthStatusOnce() {
 }
 
 async function startOAuthLogin(provider) {
+    if (!agreementsAccepted()) {
+        $("legal-status").textContent = t("legal_required");
+        return;
+    }
     if (!state.providersAvailable) return;
     setAuthError("");
     stopAuthPolling();
@@ -1633,10 +1712,12 @@ function showAuthView() {
     $("login-2fa-code").value = "";
     setAuthMode("password");
     loadAuthProviders();
-    startWebQrLogin();
+    loadAgreements();
 }
 
 function enterAuthenticatedApp(sessionPayload) {
+    state.agreementRequest++;
+    state.agreements = null;
     stopAuthPolling();
     stopWebQrLogin(false);
     state.user = sessionPayload.user;
@@ -2698,9 +2779,12 @@ function switchSubTab(subtab, nextIndex) {
 }
 
 function bindGlobalUi() {
+    $("agree-terms").onchange = $("agree-privacy").onchange = syncAgreements;
+    $("legal-retry").onclick = () => loadAgreements();
     $("btn-retry-providers").onclick = () => {
         loadAuthProviders();
-        startWebQrLogin();
+        if (agreementsAccepted()) startWebQrLogin();
+        else loadAgreements();
     };
     $("login-form").onsubmit = handleEmailLoginSubmit;
     $("twofa-form").onsubmit = handleTwoFaSubmit;

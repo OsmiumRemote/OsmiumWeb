@@ -29,10 +29,18 @@
       <button id="btn-retry-providers" type="button" class="win-btn compact" data-i18n="btn_retry">重试</button>
     </div>
 
+    <div class="auth-agreements">
+      <div><label><input id="agree-terms" type="checkbox" autocomplete="off" disabled aria-labelledby="terms-label"><span data-i18n="legal_agree">我已阅读并同意</span></label> <a id="terms-label" data-legal="terms" href="/web-api/legal/terms" target="_blank" rel="noopener noreferrer" data-i18n="legal_terms">用户服务协议</a></div>
+      <div><label><input id="agree-privacy" type="checkbox" autocomplete="off" disabled aria-labelledby="privacy-label"><span data-i18n="legal_agree">我已阅读并同意</span></label> <a id="privacy-label" data-legal="privacy" href="/web-api/legal/privacy" target="_blank" rel="noopener noreferrer" data-i18n="legal_privacy">隐私政策</a></div>
+      <div class="auth-notices"><a data-legal="cross-border" href="/web-api/legal/cross-border" target="_blank" rel="noopener noreferrer" data-i18n="legal_cross">跨境传输告知书</a><a data-legal="recipients" href="/web-api/legal/recipients" target="_blank" rel="noopener noreferrer" data-i18n="legal_recipients">第三方及接收方清单</a></div>
+      <div id="legal-status" role="status"></div>
+      <button type="button" class="win-btn compact hidden" id="legal-retry" data-i18n="btn_retry">重试</button>
+    </div>
     <div class="auth-split-grid">
       <div class="auth-qr-col">
         <div class="auth-qr-heading" data-i18n="qr_heading">扫描二维码登录</div>
         <div class="auth-qr-box">
+          <div id="qr-consent" data-i18n="legal_required">请先确认服务协议和隐私政策</div>
           <canvas id="qr-canvas" class="auth-qr-canvas" width="360" height="360"></canvas>
           <div id="qr-loading" class="auth-qr-loading">
             <div class="win-spinner" aria-hidden="true"></div>

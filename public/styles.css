@@ -219,6 +219,21 @@ button, input, select, textarea {
     animation: cardEnter 220ms var(--ease-fluent) both;
 }
 
+.auth-agreements {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 24px;
+    margin-top: 16px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--win-text);
+}
+.auth-agreements label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.auth-agreements input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.auth-agreements a { color: var(--win-accent); text-underline-offset: 3px; }
+.auth-notices { display: flex; gap: 6px 18px; flex-wrap: wrap; width: 100%; padding-left: 22px; }
+#legal-status:empty { display: none; }
+#qr-consent { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 18px; color: #425066; background: #f1f4f8; z-index: 3; font-size: 13px; }
 .auth-split-grid {
     display: grid;
     grid-template-columns: 248px 1px minmax(0, 1fr);
