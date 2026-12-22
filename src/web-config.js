@@ -1,5 +1,5 @@
 export const WEB_CLIENT_VERSION = "1.4.1.0";
-export const DEFAULT_SIGNALING_ORIGIN = "https://api.osmiumremote.org";
+export const DEFAULT_SIGNALING_ORIGIN = "https://api.osmium.org.cn";
 export const DEFAULT_SIGNALING_URL = DEFAULT_SIGNALING_ORIGIN;
 export const VIDEO_BITRATE_MAX_KBPS = 8000;
 export const VIDEO_FPS_OPTIONS = Object.freeze([30, 60, 120, 240, 360, 460]);

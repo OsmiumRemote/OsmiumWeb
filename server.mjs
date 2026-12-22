@@ -13,7 +13,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(ROOT, "dist");
 const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number.parseInt(process.env.PORT || "8788", 10) || 8788;
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://web.osmiumremote.org").replace(/\/+$/, "");
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://web.osmium.org.cn").replace(/\/+$/, "");
 const TRUST_PROXY = String(process.env.TRUST_PROXY || "true").trim().toLowerCase() === "true";
 
 const MIME_MAP = Object.freeze({
