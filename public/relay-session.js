@@ -701,7 +701,7 @@ export class OsmiumRemoteSession {
         }
         try {
             const url = new URL(path);
-            if (!["https:", "wss:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+            if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
                 url.pathname !== (isAudio ? "/relay-audio" : "/relay")) throw new Error("Invalid relay endpoint");
             url.searchParams.set("sessionId", this.sessionId);
             url.searchParams.set("role", "client");
