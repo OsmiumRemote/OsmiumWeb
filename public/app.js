@@ -2452,8 +2452,14 @@ function startRemoteSession(opts) {
                 }
             },
             stats: (st) => {
-                const dim = st.width > 0 && st.height > 0 ? `${st.width}×${st.height} · ` : "";
-                $("tb-stats").textContent = `${dim}${st.fps}${t("stats_fps_unit")} · ${st.rttMs}ms`;
+                const parts = [
+                    st.width > 0 && st.height > 0 ? st.width + "×" + st.height : "",
+                    st.fps + t("stats_fps_unit"),
+                    st.rttMs + "ms",
+                    st.relayProtocol && t("stats_relay") + st.relayProtocol,
+                    st.signalProtocol && t("stats_signal") + st.signalProtocol
+                ];
+                $("tb-stats").textContent = parts.filter(Boolean).join(" - ");
             },
             hostStatus: (hs) => {
                 const limit = hs.windowsFpsLimit;
@@ -3117,7 +3123,7 @@ function bindGlobalUi() {
         const allowedCaptchaOrigins = new Set();
         try {
             const su = new URL(state.signalingUrl);
-            allowedCaptchaOrigins.add(`${su.protocol === "ws:" ? "http:" : "https:"}//${su.host}`);
+            allowedCaptchaOrigins.add(`https://${su.host}`);
         } catch {}
         if (e.data.type === "osmium-oauth-done") {
             if (e.origin === window.location.origin || allowedCaptchaOrigins.has(e.origin)) await pollOAuthStatusOnce();

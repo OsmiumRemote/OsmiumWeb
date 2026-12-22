@@ -1,5 +1,6 @@
 import "dotenv/config";
 import http from "node:http";
+import https from "node:https";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -185,7 +186,7 @@ const env = {
     ASSETS: createStaticAssetsBinding(DIST_DIR)
 };
 
-const server = http.createServer(async (req, res) => {
+const serve = async (req, res) => {
     try {
         const body = await readBody(req);
         const webReq = toWebRequest(req, body);
@@ -205,10 +206,16 @@ const server = http.createServer(async (req, res) => {
             res.end(JSON.stringify({ ok: false, code: 5001 }));
         }
     }
-});
+};
+
+const { WEB_TLS_CERT, WEB_TLS_KEY } = process.env;
+if (Boolean(WEB_TLS_CERT) !== Boolean(WEB_TLS_KEY)) throw new Error("WEB_TLS_CERT and WEB_TLS_KEY must be set together");
+const server = WEB_TLS_CERT
+    ? https.createServer({ cert: fs.readFileSync(WEB_TLS_CERT), key: fs.readFileSync(WEB_TLS_KEY), minVersion: "TLSv1.2" }, serve)
+    : http.createServer(serve);
 
 server.listen(PORT, HOST, () => {
-    console.log(`[OsmiumWeb] Listening on http://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN}, signaling: ${process.env.SIGNALING_ORIGIN || DEFAULT_SIGNALING_ORIGIN}, internal: ${process.env.SIGNALING_INTERNAL_ORIGIN || "public"})`);
+    console.log(`[OsmiumWeb] Listening on ${WEB_TLS_CERT ? "https" : "http"}://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN}, signaling: ${process.env.SIGNALING_ORIGIN || DEFAULT_SIGNALING_ORIGIN}, internal: ${process.env.SIGNALING_INTERNAL_ORIGIN || "public"})`);
 });
 
 function shutdown(signal) {

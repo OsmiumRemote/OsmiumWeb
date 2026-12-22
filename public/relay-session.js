@@ -40,7 +40,7 @@ import {
     parseHostStatusJson
 } from "./protocol.js";
 
-const RELAY_PROTOCOL = "osmium-relay-v2";
+import { HttpsChannel } from "./https-channel.js";
 const RELAY_CONNECT_TIMEOUT_MS = 15000;
 const SESSION_CONNECT_TIMEOUT_MS = 28000;
 const RELAY_QUEUE_TIMEOUT_MS = 145000;
@@ -51,46 +51,25 @@ const WORKLET_SCRIPT_URL = (typeof document !== "undefined" && document.currentS
     ? new URL(document.currentScript.src).pathname
     : "/audio-worklet.js";
 
-function measureRelayPath(candidate, signal) {
+async function measureRelayPath(candidate, signal) {
     const samples = [0, 0];
-    return new Promise(resolve => {
-        let ws;
-        try {
-            const url = new URL(candidate?.url);
-            if (signal.aborted || url.protocol !== "wss:" || url.pathname !== "/relay" ||
-                url.username || url.password || url.search || url.hash) return resolve(samples);
-            url.pathname = "/relay-ping";
-            ws = new WebSocket(url);
-        } catch {
-            return resolve(samples);
+    try {
+        const url = new URL(candidate?.url);
+        if (signal.aborted || url.protocol !== "https:" || url.pathname !== "/relay" ||
+            url.username || url.password || url.search || url.hash) return samples;
+        url.pathname = "/relay-ping";
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(PATH_PROBE_TIMEOUT_MS)]);
+        for (let i = 0; i < samples.length; i++) {
+            const nonce = bytesToHex(randomBytes(8)).toLowerCase();
+            url.searchParams.set("n", nonce);
+            const start = performance.now();
+            const response = await fetch(url, { method: "HEAD", redirect: "error", credentials: "omit",
+                cache: "no-store", referrerPolicy: "no-referrer", signal: deadline });
+            if (response.status !== 204 || response.headers.get("X-Osmium-Pong") !== nonce) break;
+            samples[i] = Math.max(1, Math.min(2500, Math.round(performance.now() - start)));
         }
-        let index = 0;
-        let nonce, sentAt;
-        const timer = setTimeout(finish, PATH_PROBE_TIMEOUT_MS);
-        function finish() {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", finish);
-            ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
-            ws.close();
-            resolve(samples);
-        }
-        function ping() {
-            if (ws.readyState !== WebSocket.OPEN) return finish();
-            nonce = bytesToHex(randomBytes(8)).toLowerCase();
-            sentAt = performance.now();
-            ws.send(nonce);
-        }
-        signal.addEventListener("abort", finish, { once: true });
-        ws.onopen = ping;
-        ws.onmessage = event => {
-            if (event.data !== nonce) return finish();
-            samples[index++] = Math.max(1, Math.min(2500, Math.round(performance.now() - sentAt)));
-            if (index === samples.length) finish();
-            else ping();
-        };
-        ws.onclose = finish;
-        ws.onerror = finish;
-    });
+    } catch {}
+    return samples;
 }
 
 export async function detectBrowserCapabilities() {
@@ -104,7 +83,7 @@ export async function detectBrowserCapabilities() {
     const isChromium = /Chrome\/|Chromium\//i.test(ua) && !isFirefox && !isSafari;
     const isChromeDesktop = isChromium && !isMobile;
 
-    const hasWebSocket = typeof WebSocket === "function";
+    const hasStreaming = typeof fetch === "function" && typeof ReadableStream === "function" && typeof AbortSignal.any === "function";
     const hasVideoDecoder = typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
     const hasAudioDecoder = typeof AudioDecoder === "function" && typeof EncodedAudioChunk === "function" && typeof AudioWorkletNode === "function";
     const hasKeyboardLock = Boolean(isChromeDesktop && navigator.keyboard && typeof navigator.keyboard.lock === "function");
@@ -153,12 +132,12 @@ export async function detectBrowserCapabilities() {
 
     return {
         browserName,
-        isChromeFull: isChromeDesktop && hasWebSocket && supportedCodecs.length > 0,
+        isChromeFull: isChromeDesktop && hasStreaming && supportedCodecs.length > 0,
         isFirefox,
         isSafari,
         isMobile,
         hasTouch,
-        canConnect: hasWebSocket && supportedCodecs.length > 0,
+        canConnect: hasStreaming && supportedCodecs.length > 0,
         supportedCodecs,
         canAudioDecode,
         hasKeyboardLock,
@@ -179,6 +158,7 @@ export class SignalingHubClient {
         this.closed = false;
         this.registered = false;
         this.heartbeatTimer = null;
+        this.sessionIds = new Set();
         this.reconnectTimer = null;
         this.pathProbeTimer = null;
         this.pathProbe = null;
@@ -204,7 +184,7 @@ export class SignalingHubClient {
         if (this.closed || !this.url || !this.deviceId || !this.ltoken) return;
         let ws;
         try {
-            ws = new WebSocket(this.url);
+            ws = new HttpsChannel(this.url);
         } catch {
             this._scheduleReconnect();
             return;
@@ -242,7 +222,10 @@ export class SignalingHubClient {
                 void this._probeRelayPaths(ws, msg);
                 return;
             }
-            if (msg.type === "pong") return;
+            if (msg.type === "pong") {
+                this.pendingPing = 0;
+                return;
+            }
             if (msg.type === "replaced") {
                 this.closed = true;
                 this._emit("replaced");
@@ -274,11 +257,22 @@ export class SignalingHubClient {
 
     _startHeartbeat() {
         this._stopHeartbeat();
+        this.pendingPing = 0;
+        let sentAt = performance.now();
         this.heartbeatTimer = setInterval(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-                this.send({ type: "ping" });
+            const channel = this.ws;
+            if (!channel || channel.readyState !== HttpsChannel.OPEN) return;
+            const now = performance.now();
+            if (this.pendingPing) {
+                if (now - this.pendingPing > 12000) channel.close(1006, false);
+                return;
             }
-        }, 15000);
+            if (now - sentAt < (this.sessionIds.size ? 9900 : 19900)) return;
+            sentAt = this.pendingPing = now;
+            if (!this.send({ type: "ping", clientTs: Math.round(now), sessionIds: [...this.sessionIds] })) {
+                channel.close(1006, false);
+            }
+        }, 2000);
     }
 
     _stopHeartbeat() {
@@ -344,7 +338,7 @@ export class SignalingHubClient {
     }
 
     send(obj) {
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+        if (!this.ws || this.ws.readyState !== HttpsChannel.OPEN) return false;
         try {
             this.ws.send(JSON.stringify(obj));
             return true;
@@ -606,7 +600,7 @@ export class OsmiumRemoteSession {
                 }
                 route.verified = true;
                 if (route.admissionToken) {
-                    if (route.ws?.readyState !== WebSocket.OPEN) {
+                    if (route.ws?.readyState !== HttpsChannel.OPEN) {
                         this._reportRelayFailure(msg.channel, route);
                         break;
                     }
@@ -624,6 +618,7 @@ export class OsmiumRemoteSession {
             }
             case "session_established": {
                 this.established = true;
+                this.signaling.sessionIds.add(this.sessionId);
                 if (this.connectTimer) {
                     clearTimeout(this.connectTimer);
                     this.connectTimer = null;
@@ -706,23 +701,19 @@ export class OsmiumRemoteSession {
         }
         try {
             const url = new URL(path);
-            if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash ||
+            if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
                 url.pathname !== (isAudio ? "/relay-audio" : "/relay")) throw new Error("Invalid relay endpoint");
             url.searchParams.set("sessionId", this.sessionId);
             url.searchParams.set("role", "client");
             url.searchParams.set("routeId", route.id);
-            let protocol = "relay-auth." + token;
-            if (offer.browserProof === true) {
-                const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
-                if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
-                protocol = "relay-proof." + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-                route.admissionToken = token;
-            }
-            const ws = new WebSocket(url, [RELAY_PROTOCOL, protocol]);
+            if (!offer.browserProof) throw new Error("Missing browser admission proof");
+            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+            if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
+            route.admissionToken = token;
+            const ws = new HttpsChannel(url, { "X-Osmium-Proof": bytesToHex(digest).toLowerCase() });
             route.ws = ws;
-            ws.binaryType = "arraybuffer";
             route.timer = setTimeout(() => this._reportRelayFailure(channel, route,
-                ws.readyState === WebSocket.CONNECTING ? "relay_unreachable" : "unknown"), RELAY_CONNECT_TIMEOUT_MS);
+                ws.readyState === HttpsChannel.CONNECTING ? "relay_unreachable" : "unknown"), RELAY_CONNECT_TIMEOUT_MS);
             ws.onclose = event => this._reportRelayFailure(channel, route,
                 event.wasClean ? "transport_closed" : "relay_unreachable");
             ws.onmessage = ({ data }) => {
@@ -885,10 +876,10 @@ export class OsmiumRemoteSession {
 
     async _sendRelayPacket(channel, cipher, plainBytes) {
         const route = this.relayRoutes[channel];
-        if (this.disposed || !cipher || !route?.ready || route.ws.readyState !== WebSocket.OPEN) return false;
+        if (this.disposed || !cipher || !route?.ready || route.ws.readyState !== HttpsChannel.OPEN) return false;
         try {
             const wire = await cipher.encodePacket(plainBytes);
-            if (this.disposed || this.relayRoutes[channel] !== route || !route.ready || route.ws.readyState !== WebSocket.OPEN) return false;
+            if (this.disposed || this.relayRoutes[channel] !== route || !route.ready || route.ws.readyState !== HttpsChannel.OPEN) return false;
             const framed = new Uint8Array(2 + wire.byteLength);
             new DataView(framed.buffer).setUint16(0, wire.byteLength, true);
             framed.set(wire, 2);
@@ -1660,6 +1651,8 @@ export class OsmiumRemoteSession {
             this.decodedFramesWindow = 0;
             this.rxBytesWindow = 0;
             this._emit("stats", {
+                signalProtocol: this.signaling.ws?.protocol,
+                relayProtocol: this.relayRoutes.video?.ws?.protocol,
                 fps,
                 mbps: Number(mbps.toFixed(1)),
                 width: this.videoWidth,
@@ -2010,6 +2003,7 @@ export class OsmiumRemoteSession {
     close(notifyPeer = true, failed = false) {
         if (this.disposed) return;
         this.disposed = true;
+        this.signaling.sessionIds.delete(this.sessionId);
         if (this.connectTimer) clearTimeout(this.connectTimer);
         clearInterval(this.authTimer);
         if (this.pingTimer) clearInterval(this.pingTimer);

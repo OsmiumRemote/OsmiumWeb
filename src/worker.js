@@ -18,14 +18,8 @@ let cachedKeySecret = "";
 let cachedAesKey = null;
 
 function baseSecurityHeaders(signalingOrigin) {
-    let wsOrigin = DEFAULT_SIGNALING_URL;
-    let httpsOrigin = DEFAULT_SIGNALING_ORIGIN;
-    try {
-        const u = new URL(signalingOrigin || DEFAULT_SIGNALING_ORIGIN);
-        httpsOrigin = u.origin;
-        wsOrigin = (u.protocol === "http:" ? "ws://" : "wss://") + u.host;
-    } catch {}
-    const connectSources = ["'self'", wsOrigin, "wss:"];
+    const httpsOrigin = getSignalOrigin(signalingOrigin);
+    const connectSources = ["'self'", httpsOrigin, "https:"];
     const csp = [
         "default-src 'self'",
         "script-src 'self'",
@@ -246,10 +240,10 @@ function getSignalingUpstreamOrigin(env, publicOrigin) {
     return (internal || publicOrigin).replace(/\/+$/, "");
 }
 
-function getWsOrigin(signalingOrigin) {
+function getSignalOrigin(signalingOrigin) {
     try {
         const u = new URL(signalingOrigin);
-        return (u.protocol === "http:" ? "ws://" : "wss://") + u.host;
+        return "https://" + u.host;
     } catch {
         return DEFAULT_SIGNALING_URL;
     }
@@ -511,7 +505,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, setCookies);
             }
@@ -577,7 +571,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, [
                     built.cookie,
@@ -652,7 +646,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, setCookies);
             }
@@ -784,7 +778,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, [built.cookie, clearCookie(QR_COOKIE, isSecure), clearCookie(TWO_FA_COOKIE, isSecure)]);
             }
@@ -914,7 +908,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, [clearCh, clearCookie(TWO_FA_COOKIE, isSecure), clearCookie(QR_COOKIE, isSecure), built.cookie]);
             }
@@ -1085,7 +1079,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, [clearOa, clearCookie(TWO_FA_COOKIE, isSecure), clearCookie(QR_COOKIE, isSecure), built.cookie]);
             }
@@ -1366,7 +1360,7 @@ async function handleWebApi(request, env, url) {
                         wsToken: built.wsToken,
                         wsExpiresIn: built.wsExpiresIn,
                         deviceId: built.deviceId,
-                        signalingUrl: getWsOrigin(signalingOrigin)
+                        signalingUrl: getSignalOrigin(signalingOrigin)
                     }
                 }, 200, signalingOrigin, setCookies);
             }
@@ -1385,7 +1379,7 @@ async function handleWebApi(request, env, url) {
             if (active.upstreamError) {
                 return jsonResponse({ ok: false, code: active.code || 5001 }, active.status || 502, signalingOrigin);
             }
-            return jsonResponse({ ok: false, code: 2001, data: { signalingUrl: getWsOrigin(signalingOrigin) } },
+            return jsonResponse({ ok: false, code: 2001, data: { signalingUrl: getSignalOrigin(signalingOrigin) } },
                 401, signalingOrigin, active.clearCookie ? [active.clearCookie] : []);
         }
         const outCookies = active.rotatedCookie ? [active.rotatedCookie] : [];
@@ -1419,7 +1413,7 @@ async function handleWebApi(request, env, url) {
                 wsToken,
                 wsExpiresIn,
                 deviceId: active.sess.deviceId,
-                signalingUrl: getWsOrigin(signalingOrigin)
+                signalingUrl: getSignalOrigin(signalingOrigin)
             }
         }, 200, signalingOrigin, outCookies);
     }
