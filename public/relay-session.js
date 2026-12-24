@@ -404,6 +404,8 @@ export class OsmiumRemoteSession {
 
         this.audioCtx = null;
         this.audioWorklet = null;
+        this.audioGain = null;
+        this.audioVolume = Number.isFinite(Number(settings.audioVolume)) ? Math.max(0, Math.min(1, Number(settings.audioVolume))) : 1;
         this.audioDecoder = null;
         this.audioPipelineStarting = false;
         this.audioMuted = !settings.audioEnabled;
@@ -1281,7 +1283,10 @@ export class OsmiumRemoteSession {
                     this.audioWorkletBufferedFrames = Number(ev.data.bufferedFrames) || 0;
                 }
             };
-            this.audioWorklet.connect(this.audioCtx.destination);
+            this.audioGain = this.audioCtx.createGain();
+            this.audioGain.gain.value = this.audioVolume;
+            this.audioWorklet.connect(this.audioGain);
+            this.audioGain.connect(this.audioCtx.destination);
             this.audioDecoder = new AudioDecoder({
                 output: (audioData) => {
                     try {
@@ -1335,6 +1340,8 @@ export class OsmiumRemoteSession {
             this.audioDecoder = null;
             this.audioWorklet?.disconnect();
             this.audioWorklet = null;
+            this.audioGain?.disconnect();
+            this.audioGain = null;
             this.audioCtx?.close().catch(() => {});
         } finally {
             this.audioPipelineStarting = false;
@@ -1536,6 +1543,12 @@ export class OsmiumRemoteSession {
         if (!this.audioMuted && this.audioCtx && this.audioCtx.state === "suspended") {
             this.audioCtx.resume().catch(() => {});
         }
+    }
+
+    setAudioVolume(volume) {
+        if (!Number.isFinite(Number(volume))) return;
+        this.audioVolume = Math.max(0, Math.min(1, Number(volume)));
+        if (this.audioGain) this.audioGain.gain.value = this.audioVolume;
     }
 
     setRelativeMouse(enabled) {
@@ -2106,6 +2119,8 @@ export class OsmiumRemoteSession {
         try { this.videoDecoder?.close(); } catch {}
         try { this.audioDecoder?.close(); } catch {}
         try { this.audioWorklet?.disconnect(); } catch {}
+        try { this.audioGain?.disconnect(); } catch {}
+        this.audioGain = null;
         try { this.audioCtx?.close(); } catch {}
         this.frameBuffers.clear();
         this.audioJitterMap.clear();

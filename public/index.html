@@ -378,6 +378,12 @@
                     <option value="4000">4M</option>
                     <option value="6000">6M</option>
                     <option value="8000">8M</option>
+                    <option value="12000">12M</option>
+                    <option value="16000">16M</option>
+                    <option value="24000">24M</option>
+                    <option value="32000">32M</option>
+                    <option value="48000">48M</option>
+                    <option value="64000">64M</option>
                   </select>
                 </div>
                 <div id="row-codec-divider" class="win-divider"></div>
@@ -562,6 +568,11 @@
     </div>
   </div>
 
+  <div id="session-more-menu" class="session-more-menu hidden" aria-label="更多操作"></div>
+  <div id="session-volume-popup" class="session-volume-popup hidden">
+    <div class="session-volume-heading"><span>音量</span><span id="session-volume-value">100%</span></div>
+    <input id="session-volume-slider" type="range" min="0" max="100" value="100" aria-label="音量">
+  </div>
   <div id="mobile-ime-bar" class="mobile-ime-bar hidden">
     <div class="keyboard-header">
       <div id="keyboard-drag-handle" class="keyboard-drag-handle" title="拖动键盘位置">键盘 ⋮⋮</div>

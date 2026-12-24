@@ -13,6 +13,7 @@ import {
 import { renderQrToCanvas } from "./qr.js";
 import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
 import { installFloatingKeyboard } from "./floating-keyboard.js";
+import { recordRecentVideoStats, summarizeRecentVideoStats } from "./diagnostic-stats.js";
 
 const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
@@ -23,6 +24,7 @@ const DEFAULT_SETTINGS = {
     bitrateKbps: 8000,
     codec: 1,
     audioEnabled: true,
+    audioVolume: 1,
     relativeMouse: false,
     keyboardLock: true,
     gamepadEnabled: true,
@@ -210,9 +212,10 @@ function loadSettings() {
         if (!raw) return { ...DEFAULT_SETTINGS };
         const parsed = JSON.parse(raw);
         const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+        merged.audioVolume = Number.isFinite(Number(merged.audioVolume)) ? Math.max(0, Math.min(1, Number(merged.audioVolume))) : 1;
         merged.resolution = normalizeVideoResolution(merged.resolution);
-        if (![4000, 6000, VIDEO_BITRATE_MAX_KBPS].includes(Number(merged.bitrateKbps))) {
-            merged.bitrateKbps = VIDEO_BITRATE_MAX_KBPS;
+        if (![4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000].includes(Number(merged.bitrateKbps))) {
+            merged.bitrateKbps = DEFAULT_SETTINGS.bitrateKbps;
         }
         merged.theme = merged.theme === "dark" ? "dark" : "light";
         if (merged.language !== "zh-CN" && merged.language !== "en-US") {
@@ -2571,14 +2574,18 @@ function startRemoteSession(opts) {
                 }
             },
             stats: (st) => {
+                session.latestVideoStats = st;
+                session.recentVideoStats = recordRecentVideoStats(session.recentVideoStats || [], st, Date.now());
+                if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "diagnostics") updateVideoDiagnostics(session);
                 const parts = [
+                    `${Number(st.mbps || 0).toFixed(2)} Mbps`,
                     st.width > 0 && st.height > 0 ? st.width + "×" + st.height : "",
-                    st.fps + t("stats_fps_unit"),
+                    Number(st.fps || 0).toFixed(1) + t("stats_fps_unit"),
                     st.rttMs + "ms",
                     st.relayProtocol && t("stats_relay") + st.relayProtocol,
                     st.signalProtocol && t("stats_signal") + st.signalProtocol
                 ];
-                $("tb-stats").textContent = parts.filter(Boolean).join(" - ");
+                $("tb-stats").textContent = parts.filter(Boolean).join(" · ");
             },
             hostStatus: (hs) => {
                 const limit = hs.windowsFpsLimit;
@@ -2606,6 +2613,7 @@ function startRemoteSession(opts) {
                     sel.classList.add("hidden");
                 }
                 syncWinSelect(sel);
+                if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "display") renderSessionMoreMenu("display");
             },
             pointerLock: (locked) => {
                 $("tb-btn-mouse").classList.toggle("active", locked);
@@ -2699,6 +2707,8 @@ function hideMobileImeBar() {
 }
 
 function exitSessionView() {
+    $("session-volume-popup").classList.add("hidden");
+    $("session-more-menu").classList.add("hidden");
     hideMobileImeBar();
     if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -2747,6 +2757,66 @@ function openClipboardDialog() {
             }
         ]
     });
+}
+
+function updateVideoDiagnostics(session) {
+    const area = $("session-diagnostics-text"), st = session?.latestVideoStats;
+    if (!area || !st) return;
+    const recent = summarizeRecentVideoStats(session.recentVideoStats || []);
+    area.value = [
+        `分辨率: ${st.width || 0} × ${st.height || 0}`,
+        `接收码率: ${Number(st.mbps || 0).toFixed(2)} Mbps`,
+        `帧率: ${Number(st.fps || 0).toFixed(1)} FPS`,
+        `延迟: ${Math.round(st.rttMs || 0)} ms`,
+        `峰值码率: ${recent?.peakMbps?.toFixed(2) ?? "—"} Mbps`,
+        `峰值延迟: ${recent?.peakRttMs ?? "—"} ms`,
+        `中继协议: ${st.relayProtocol || "—"}`,
+        `信令协议: ${st.signalProtocol || "—"}`
+    ].join("\n");
+}
+
+function renderSessionMoreMenu(page = "") {
+    const menu = $("session-more-menu"), session = state.session;
+    menu.dataset.page = page;
+    menu.replaceChildren();
+    if (!session) return;
+    const button = (label, action, cls = "session-menu-action") => {
+        const item = document.createElement("button"); item.type = "button"; item.className = cls;
+        item.textContent = label; item.onclick = action; menu.appendChild(item);
+    };
+    const apply = (key, value) => {
+        state.settings[key] = value; saveSettings(); syncSettingsToControls();
+        session.updateVideoParams({ resolution: state.settings.resolution, fps: state.settings.fps, bitrateKbps: state.settings.bitrateKbps });
+        renderSessionMoreMenu(page);
+    };
+    if (page) {
+        const title = page === "quality" ? t("dialog_quality_title") : page === "display" ? t("aria_switch_display") : page === "diagnostics" ? "视频诊断" : t("set_br_title");
+        button(`‹  ${title}`, () => renderSessionMoreMenu(), "session-menu-back");
+        if (page === "diagnostics") {
+            const area = document.createElement("textarea"); area.id = "session-diagnostics-text"; area.className = "session-diagnostics-text"; area.readOnly = true; menu.appendChild(area);
+            button("复制诊断信息", async () => { try { await navigator.clipboard.writeText(area.value); } catch { area.focus(); area.select(); } });
+            updateVideoDiagnostics(session);
+        } else if (page === "display") {
+            const displays = Array.isArray(session.hostStatus?.displays) ? session.hostStatus.displays : [];
+            if (!displays.length) {
+                const hint = document.createElement("div"); hint.className = "session-menu-hint"; hint.textContent = t("aria_switch_display"); menu.appendChild(hint);
+            }
+            for (const display of displays) button(`${Number(session.hostStatus.activeDisplayIndex) === Number(display.index) ? "✓ " : "　"}${t("display_item", { n: Number(display.index) + 1 })}`, () => { session.switchDisplay(Number(display.index)); renderSessionMoreMenu(page); }, "session-menu-option");
+        } else if (page === "quality") {
+            for (const value of Object.keys(VIDEO_RESOLUTIONS)) button(`${state.settings.resolution === value ? "✓ " : "　"}${value}`, () => apply("resolution", value), "session-menu-option");
+            for (const value of VIDEO_FPS_OPTIONS.filter(v => state.caps.allowHighFps || v <= 60)) button(`${state.settings.fps === value ? "✓ " : "　"}${value} FPS`, () => apply("fps", value), "session-menu-option");
+        } else {
+            for (const value of [4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000]) button(`${state.settings.bitrateKbps === value ? "✓ " : "　"}${value / 1000} Mbps`, () => apply("bitrateKbps", value), "session-menu-option");
+        }
+        return;
+    }
+    button(t("aria_switch_display"), () => renderSessionMoreMenu("display"), "session-menu-action session-menu-forward");
+    button(t("dialog_quality_title"), () => renderSessionMoreMenu("quality"), "session-menu-action session-menu-forward");
+    button(t("set_br_title"), () => renderSessionMoreMenu("bitrate"), "session-menu-action session-menu-forward");
+    button("视频诊断", () => renderSessionMoreMenu("diagnostics"), "session-menu-action session-menu-forward");
+    for (const [label, action] of [[t("action_taskmgr"), () => session.sendSystemAction(2)], [t("action_cad"), () => session.sendSystemAction(1)], [t("action_refresh_frame"), () => session.requestKeyframe()], [t("tb_clipboard"), () => openClipboardDialog()]]) {
+        button(label, () => { menu.classList.add("hidden"); action(); });
+    }
 }
 
 function openSessionActionsDialog() {
@@ -2808,7 +2878,7 @@ function openQuickQualityDialog() {
     const fpsOpts = VIDEO_FPS_OPTIONS.filter((fps) => fps <= 60 || state.caps?.allowHighFps)
         .map((fps) => [String(fps), t(`opt_fps_${fps}`)]);
     const fpsCtl = makeSelect(t("set_fps_title"), fpsOpts, state.settings.fps);
-    const brCtl = makeSelect(t("set_br_title"), [["4000", "4M"], ["6000", "6M"], ["8000", "8M"]], state.settings.bitrateKbps);
+    const brCtl = makeSelect(t("set_br_title"), [4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000].map(v => [String(v), `${v / 1000}M`]), state.settings.bitrateKbps);
 
     wrap.appendChild(resCtl.row);
     wrap.appendChild(fpsCtl.row);
@@ -3077,6 +3147,8 @@ function bindGlobalUi() {
     };
 
     $("btn-toolbar-toggle").onclick = () => {
+        $("session-more-menu").classList.add("hidden");
+        $("session-volume-popup").classList.add("hidden");
         $("session-toolbar-wrap").classList.toggle("collapsed");
     };
     $("btn-cancel-connecting").onclick = () => {
@@ -3108,6 +3180,37 @@ function bindGlobalUi() {
         const nextMuted = !state.session.audioMuted;
         state.session.setAudioMuted(nextMuted);
         $("tb-btn-audio").classList.toggle("active", !nextMuted);
+    };
+    let volumeHideTimer = null;
+    const showVolume = () => {
+        if (!state.session || !state.caps?.canAudioDecode || $("session-toolbar-wrap").classList.contains("collapsed")) return;
+        clearTimeout(volumeHideTimer);
+        const button = $("tb-btn-audio").getBoundingClientRect();
+        const popup = $("session-volume-popup");
+        popup.style.left = `${Math.max(8, Math.min(window.innerWidth - 208, button.left + button.width / 2 - 100))}px`;
+        popup.style.top = `${button.bottom + 6}px`;
+        popup.classList.remove("hidden");
+    };
+    const hideVolumeLater = () => { clearTimeout(volumeHideTimer); volumeHideTimer = setTimeout(() => $("session-volume-popup").classList.add("hidden"), 200); };
+    for (const element of [$("tb-btn-audio"), $("session-volume-popup")]) {
+        element.addEventListener("pointerenter", showVolume);
+        element.addEventListener("pointerleave", hideVolumeLater);
+    }
+    $("tb-btn-audio").addEventListener("focus", showVolume);
+    $("tb-btn-audio").addEventListener("pointerdown", event => { if (event.pointerType === "touch") showVolume(); });
+    document.addEventListener("pointerdown", event => {
+        if (!$("session-more-menu").contains(event.target) && !$("tb-btn-actions").contains(event.target)) $("session-more-menu").classList.add("hidden");
+        if (!$("session-volume-popup").contains(event.target) && !$("tb-btn-audio").contains(event.target)) {
+            $("session-volume-popup").classList.add("hidden");
+        }
+    });
+    $("session-volume-slider").value = String(Math.round(state.settings.audioVolume * 100));
+    $("session-volume-value").textContent = `${$("session-volume-slider").value}%`;
+    $("session-volume-slider").oninput = event => {
+        state.settings.audioVolume = Number(event.target.value) / 100;
+        $("session-volume-value").textContent = `${event.target.value}%`;
+        state.session?.setAudioVolume(state.settings.audioVolume);
+        saveSettings();
     };
     $("tb-btn-keyboard").onclick = () => {
         if (!state.session) return;
@@ -3230,7 +3333,15 @@ function bindGlobalUi() {
         window.visualViewport.addEventListener("scroll", updateMobileImeViewportOffset);
     }
     $("tb-btn-clipboard").onclick = () => openClipboardDialog();
-    $("tb-btn-actions").onclick = () => openSessionActionsDialog();
+    $("tb-btn-actions").onclick = () => {
+        const menu = $("session-more-menu");
+        if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+        renderSessionMoreMenu();
+        const rect = $("tb-btn-actions").getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 268, rect.left))}px`;
+        menu.style.top = `${rect.bottom + 6}px`;
+        menu.classList.remove("hidden");
+    };
     $("tb-btn-fullscreen").onclick = async () => {
         const el = $("session-view");
         try {
