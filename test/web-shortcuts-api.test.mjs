@@ -17,6 +17,8 @@ test("shortcut proxy requires an authenticated session and CSRF for writes", asy
   const base = "https://example.test";
   const request = (path, init = {}) => worker.fetch(new Request(base + path, init), env);
   assert.equal((await request("/web-api/shortcuts")).status, 401);
+  const unconfirmed = await request("/web-api/auth/login", { method: "POST", headers: { Origin: base, "Content-Type": "application/json" }, body: JSON.stringify({ email: "test@example.test", password: "test" }) });
+  assert.equal(unconfirmed.status, 428);
   const login = await request("/web-api/auth/login", { method: "POST", headers: { Origin: base, "Content-Type": "application/json", "X-Osmium-Terms": "a".repeat(64), "X-Osmium-Privacy": "b".repeat(64) }, body: JSON.stringify({ email: "test@example.test", password: "test" }) });
   assert.equal(login.status, 200);
   const data = await login.json();

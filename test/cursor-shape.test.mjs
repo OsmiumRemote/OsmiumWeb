@@ -21,7 +21,8 @@ test("cursor packets update the active remote canvas", async () => {
   let shape = packet(32644);
   const route = { lastSequence: 0n, lowestSequence: null, highestSequence: 0n, received: 0 };
   const session = { disposed: false, cipher: { decodePacket: async () => shape },
-    rxBytesWindow: 0, canvas: { style: {} }, relayRoutes: { video: route } };
+    rxBytesWindow: 0, canvas: { style: {} }, relayRoutes: { video: route }, relayReceiveTail: Promise.resolve(),
+    _processIncomingPlain: OsmiumRemoteSession.prototype._processIncomingPlain };
   await OsmiumRemoteSession.prototype._handleIncomingWire.call(session, new Uint8Array(40), route);
   assert.equal(session.canvas.style.cursor, "ew-resize");
   shape = packet(32645);

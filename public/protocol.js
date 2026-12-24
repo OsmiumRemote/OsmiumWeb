@@ -31,7 +31,8 @@ export const APP_PKT = Object.freeze({
     CONTROL_SYSTEM_ACTION: 0x3d,
     HOST_STATUS_JSON: 0x3f,
     AUX_DATA: 0x40,
-    HOST_CURSOR_SHAPE: 0x42
+    HOST_CURSOR_SHAPE: 0x42,
+    CONTROL_NATIVE_MOUSE_CURSOR: 0x54
 });
 
 export function cursorCssForShapePacket(packet) {
@@ -435,6 +436,13 @@ export function buildControlMouseMode(mouseMode, hideHostCursor) {
     dv.setInt32(4, mouseMode | 0, true);
     dv.setInt32(8, hideHostCursor ? 1 : 0, true);
     dv.setInt32(12, 0, true);
+    return buf;
+}
+
+export function buildControlNativeMouseCursor(enabled) {
+    const buf = new Uint8Array(8);
+    buf[0] = APP_PKT.CONTROL_NATIVE_MOUSE_CURSOR;
+    new DataView(buf.buffer).setInt32(4, enabled ? 1 : 0, true);
     return buf;
 }
 

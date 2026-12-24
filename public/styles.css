@@ -2801,3 +2801,5 @@ button, input, select, textarea {
 .session-menu-back { border-bottom: 1px solid rgba(255,255,255,.14); font-weight: 600; margin-bottom: 5px; }
 .session-menu-action:hover, .session-menu-option:hover, .session-menu-back:hover { background: rgba(255,255,255,.12); }
 .session-diagnostics-text { box-sizing: border-box; display: block; width: 100%; height: 205px; resize: none; border: 0; background: transparent; color: #eee; font-family: inherit; font-size: 12px; line-height: 1.55; white-space: pre; }
+.remote-video { width: 100%; height: 100%; object-fit: contain; display: block; outline: none; user-select: none; touch-action: none; }
+.remote-canvas.input-overlay { position: absolute; inset: 0; z-index: 2; opacity: 0; }

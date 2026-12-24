@@ -19,6 +19,7 @@ const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
 
 const DEFAULT_SETTINGS = {
+    connectionMode: "auto",
     resolution: DEFAULT_VIDEO_RESOLUTION,
     fps: 60,
     bitrateKbps: 8000,
@@ -212,6 +213,7 @@ function loadSettings() {
         if (!raw) return { ...DEFAULT_SETTINGS };
         const parsed = JSON.parse(raw);
         const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+        if (!["auto", "punch", "direct", "relay"].includes(merged.connectionMode)) merged.connectionMode = "auto";
         merged.audioVolume = Number.isFinite(Number(merged.audioVolume)) ? Math.max(0, Math.min(1, Number(merged.audioVolume))) : 1;
         merged.resolution = normalizeVideoResolution(merged.resolution);
         if (![4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000].includes(Number(merged.bitrateKbps))) {
@@ -1974,6 +1976,8 @@ function applyCapabilitiesToUi() {
 }
 
 function syncSettingsToControls() {
+    $("set-connection-mode").value = state.settings.connectionMode;
+    syncWinSelect($("set-connection-mode"));
     $("set-resolution").value = state.settings.resolution;
     $("set-fps").value = String(state.settings.fps);
     $("set-bitrate").value = String(state.settings.bitrateKbps);
@@ -2534,6 +2538,7 @@ function startRemoteSession(opts) {
     $("tb-btn-audio").classList.toggle("hidden", !state.caps.canAudioDecode);
     $("tb-btn-audio").classList.toggle("active", Boolean(state.settings.audioEnabled));
     $("tb-btn-keyboard").classList.toggle("hidden", !showMobileKb);
+    $("tb-btn-native-mouse").classList.toggle("hidden", opts.viewOnly || !state.caps.hasPointerLock);
     $("tb-btn-keyboard").classList.remove("active");
     $("tb-btn-clipboard").classList.toggle("hidden", opts.viewOnly || !state.settings.clipboardEnabled);
     $("tb-btn-actions").classList.toggle("hidden", opts.viewOnly);
@@ -2557,6 +2562,7 @@ function startRemoteSession(opts) {
     const session = new OsmiumRemoteSession({
         signaling: state.signaling,
         canvas,
+        video: $("remote-video"),
         caps: state.caps,
         settings: { ...state.settings },
         callbacks: {
@@ -2581,6 +2587,7 @@ function startRemoteSession(opts) {
                     `${Number(st.mbps || 0).toFixed(2)} Mbps`,
                     st.width > 0 && st.height > 0 ? st.width + "×" + st.height : "",
                     Number(st.fps || 0).toFixed(1) + t("stats_fps_unit"),
+                    st.connectionType === "ipv6" ? "IPv6" : st.connectionType === "ipv4" ? "IPv4 P2P" : st.connectionType === "p2p" ? "P2P" : t("stats_relay"),
                     st.rttMs + "ms",
                     st.relayProtocol && t("stats_relay") + st.relayProtocol,
                     st.signalProtocol && t("stats_signal") + st.signalProtocol
@@ -2618,6 +2625,7 @@ function startRemoteSession(opts) {
             pointerLock: (locked) => {
                 $("tb-btn-mouse").classList.toggle("active", locked);
             },
+            nativeMouse: (active) => $("tb-btn-native-mouse").classList.toggle("active", Boolean(active)),
             clipboardText: (text) => {
                 state.lastClipboardFromHost = text;
                 if (state.caps.hasClipboard && document.hasFocus()) {
@@ -2637,6 +2645,12 @@ function startRemoteSession(opts) {
                 } else {
                     showToast(t("toast_captcha_popup_open"));
                 }
+            },
+            fallback: () => {
+                if (state.session !== session) return;
+                $("session-loading").classList.remove("hidden");
+                $("session-stage-text").textContent = t("stage_establishing_relay");
+                setTimeout(() => { if (state.session === session) startRemoteSession({ ...opts, relayOnly: true }); }, 1500);
             },
             error: (msg) => {
                 exitSessionView();
@@ -2770,6 +2784,12 @@ function updateVideoDiagnostics(session) {
         `延迟: ${Math.round(st.rttMs || 0)} ms`,
         `峰值码率: ${recent?.peakMbps?.toFixed(2) ?? "—"} Mbps`,
         `峰值延迟: ${recent?.peakRttMs ?? "—"} ms`,
+        `连接方式: ${st.connectionType || "—"}`,
+        `请求码率: ${(Number(st.requestedKbps || 0) / 1000).toFixed(2)} Mbps`,
+        `设定码率: ${(Number(st.targetKbps || 0) / 1000).toFixed(2)} Mbps`,
+        `丢帧事件 / 不完整帧 / 缺失帧 / 延迟帧: ${st.frameGapEvents ?? "—"} / ${st.incompleteFrames ?? "—"} / ${st.missingFrames ?? "—"} / ${st.lateFrames ?? "—"}`,
+        `RTP 接收: ${st.rtpVideoBytes == null ? "—" : Math.round(st.rtpVideoBytes / 1024) + " KiB"}`,
+        `RTP 丢包 / 抖动: ${st.rtpPacketsLost == null ? "—" : st.rtpPacketsLost + " / " + (Number(st.rtpJitter || 0) * 1000).toFixed(1) + " ms"}`,
         `中继协议: ${st.relayProtocol || "—"}`,
         `信令协议: ${st.signalProtocol || "—"}`
     ].join("\n");
@@ -3115,6 +3135,10 @@ function bindGlobalUi() {
         state.settings.clipboardEnabled = e.target.checked;
         saveSettings();
     };
+    $("set-connection-mode").onchange = (e) => {
+        state.settings.connectionMode = ["auto", "punch", "direct", "relay"].includes(e.target.value) ? e.target.value : "auto";
+        saveSettings();
+    };
     $("set-theme").onchange = (e) => {
         state.settings.theme = e.target.value === "dark" ? "dark" : "light";
         saveSettings();
@@ -3212,6 +3236,7 @@ function bindGlobalUi() {
         state.session?.setAudioVolume(state.settings.audioVolume);
         saveSettings();
     };
+    $("tb-btn-native-mouse").onclick = () => { if (state.session) state.session.setNativeMouse(!state.session.nativeMouseRequested); };
     $("tb-btn-keyboard").onclick = () => {
         if (!state.session) return;
         const bar = $("mobile-ime-bar");
@@ -3274,7 +3299,7 @@ function bindGlobalUi() {
     };
     $("keyboard-combo-mode").onchange = event => {
         const enabled = event.currentTarget.checked;
-        if (enabled) state.session?._releaseAllHeldInputs();
+        if (enabled) state.session?.setInputCapture(false);
         $("mobile-ime-input").classList.toggle("hidden", enabled);
         $("keyboard-selected-keys").classList.toggle("hidden", !enabled);
         $("keyboard-clear-combination").classList.toggle("hidden", !enabled);
@@ -3346,9 +3371,12 @@ function bindGlobalUi() {
         const el = $("session-view");
         try {
             if (document.fullscreenElement) {
+                state.session?.setInputCapture(false);
                 await document.exitFullscreen();
             } else {
+                state.session?.setInputCapture(false);
                 await el.requestFullscreen();
+                state.session?.setInputCapture(true);
                 if (state.session && state.settings.keyboardLock && state.caps?.hasKeyboardLock) {
                     const ok = await state.session.setKeyboardLock(true);
                     $("tb-btn-kblock").classList.toggle("active", ok);

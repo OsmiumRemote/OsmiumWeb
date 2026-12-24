@@ -474,6 +474,18 @@
 
             <div id="subpanel-general" class="win-subpanel hidden">
               <div class="win-grouped-card">
+                <div class="win-setting-row" id="row-connection-mode">
+                  <div class="setting-row-text">
+                    <div class="setting-row-title" data-i18n="set_connection_title">连接方式</div>
+                    <div class="setting-row-desc" data-i18n="set_connection_desc">控制下一次远控连接允许使用的网络路径</div>
+                  </div>
+                  <select id="set-connection-mode" class="win-select">
+                    <option value="auto" data-i18n="opt_connection_auto">自动</option>
+                    <option value="punch" data-i18n="opt_connection_punch">仅打洞</option>
+                    <option value="direct" data-i18n="opt_connection_direct">仅直连</option>
+                    <option value="relay" data-i18n="opt_connection_relay">仅中转</option>
+                  </select>
+                </div>
                 <div class="win-setting-row">
                   <div class="setting-row-icon">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -514,6 +526,7 @@
 <section id="session-view" class="session-view hidden" data-i18n-aria="session_aria" aria-label="远程桌面会话">
   <div id="session-stage" class="session-stage">
     <canvas id="remote-canvas" class="remote-canvas"></canvas>
+    <video id="remote-video" class="remote-video hidden" autoplay playsinline muted></video>
     <div id="session-loading" class="session-loading">
       <div class="win-spinner large"></div>
       <div id="session-stage-text" class="session-stage-text" data-i18n="session_connecting">正在连接...</div>
@@ -549,6 +562,7 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M11 13h.01M15 13h.01M8 16h8"/></svg>
           <span data-i18n="tb_keyboard">键盘</span>
         </button>
+        <button id="tb-btn-native-mouse" type="button" class="tb-btn" title="原生鼠标：锁定指针，按 F8 开关">原生鼠标</button>
         <button id="tb-btn-clipboard" type="button" class="tb-btn" data-i18n-title="title_clipboard" title="剪贴板文本">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
           <span data-i18n="tb_clipboard">剪贴板</span>
