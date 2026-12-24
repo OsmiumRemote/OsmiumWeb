@@ -2,6 +2,7 @@ import { VIDEO_BITRATE_MAX_KBPS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normaliz
 import { t } from "./i18n.js";
 import {
     APP_PKT,
+    cursorCssForShapePacket,
     AUDIO_FLAG,
     VIDEO_CODEC,
     DOM_CODE_TO_VK,
@@ -384,6 +385,9 @@ export class OsmiumRemoteSession {
         this.videoQuotaKbps = VIDEO_BITRATE_MAX_KBPS;
         this.relayQueueWaiting = false;
         this.auxClipboard = null;
+        this.lastClipboardText = null;
+        this.clipboardReadPending = false;
+        this.clipboardEventsStarted = false;
         this.relayRequested = false;
 
         this.videoDecoder = null;
@@ -433,6 +437,7 @@ export class OsmiumRemoteSession {
         this.audioPlaybackRate = 1.0;
 
         this.mouseRelative = false;
+        this.remoteCursorCss = "default";
         this.keyboardLocked = false;
         this.heldKeys = new Set();
         this.heldButtons = new Set();
@@ -819,7 +824,7 @@ export class OsmiumRemoteSession {
         this._emit("stage", t("stage_verifying_key"));
         this.auxClipboard = new OsmiumAuxClipboard(
             (auxPayload) => this._sendAppPacket(buildAuxPacket(auxPayload)),
-            (text) => this._emit("clipboardText", text)
+            (text) => { this.lastClipboardText = text; this._emit("clipboardText", text); }
         );
         const { width, height } = this._getDesiredResolution();
         const fps = this._getDesiredFps();
@@ -922,6 +927,14 @@ export class OsmiumRemoteSession {
         }
         const pktType = plain[0];
 
+        if (pktType === APP_PKT.HOST_CURSOR_SHAPE) {
+            const cursor = cursorCssForShapePacket(plain);
+            if (cursor !== null) {
+                this.remoteCursorCss = cursor;
+                if (!this.mouseRelative) this.canvas.style.cursor = cursor;
+            }
+            return;
+        }
         if (pktType === APP_PKT.VIDEO_CHUNK) {
             this._handleVideoChunk(plain);
             return;
@@ -955,6 +968,7 @@ export class OsmiumRemoteSession {
             this._startLoopsAndInput();
             if (this.auxClipboard && this.settings.clipboardEnabled && !this.viewOnly) {
                 this.auxClipboard.sendFeatureConfig(true);
+                this._startClipboardEvents();
             }
             return;
         }
@@ -1526,6 +1540,7 @@ export class OsmiumRemoteSession {
 
     setRelativeMouse(enabled) {
         this.mouseRelative = Boolean(enabled && this.caps.hasPointerLock);
+        this.canvas.style.cursor = this.mouseRelative ? "none" : (this.remoteCursorCss || "default");
         if (!this.viewOnly) {
             this._sendAppPacket(buildControlMouseMode(this.mouseRelative ? 1 : 0, !this.mouseRelative));
         }
@@ -1577,7 +1592,28 @@ export class OsmiumRemoteSession {
 
     sendClipboardText(text) {
         if (this.viewOnly || !this.auxClipboard) return false;
-        return this.auxClipboard.sendClipboardText(text);
+        const sent = this.auxClipboard.sendClipboardText(text);
+        if (sent) this.lastClipboardText = text;
+        return sent;
+    }
+
+    _startClipboardEvents() {
+        if (this.clipboardEventsStarted || !navigator.clipboard?.readText) return;
+        this.clipboardEventsStarted = true;
+        const sync = async () => {
+            if (this.disposed || this.viewOnly || !this.settings.clipboardEnabled ||
+                !document.hasFocus() || this.clipboardReadPending) return;
+            this.clipboardReadPending = true;
+            try {
+                const permission = await navigator.permissions?.query({ name: "clipboard-read" });
+                if (permission?.state !== "granted") return;
+                const text = await navigator.clipboard.readText();
+                if (text && text !== this.lastClipboardText && !this.disposed) this.sendClipboardText(text);
+            } catch {} finally { this.clipboardReadPending = false; }
+        };
+        this._addEvt(navigator.clipboard, "clipboardchange", sync);
+        this._addEvt(window, "focus", sync);
+        void sync();
     }
 
     sendUnicodeText(text) {
@@ -2028,6 +2064,7 @@ export class OsmiumRemoteSession {
     close(notifyPeer = true, failed = false) {
         if (this.disposed) return;
         this.disposed = true;
+        this.canvas.style.cursor = "";
         this.signaling.sessionIds.delete(this.sessionId);
         if (this.connectTimer) clearTimeout(this.connectTimer);
         clearInterval(this.authTimer);

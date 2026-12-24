@@ -2712,6 +2712,13 @@ function openClipboardDialog() {
     area.className = "win-textarea";
     area.placeholder = t("ph_clipboard_text");
     area.value = state.lastClipboardFromHost || "";
+    if (navigator.clipboard?.readText && document.hasFocus()) {
+        navigator.clipboard.readText().then(text => {
+            if (!text || !state.session) return;
+            area.value = text;
+            state.session.sendClipboardText(text);
+        }).catch(() => {});
+    }
 
     openDialog({
         title: t("title_clipboard"),
