@@ -21,7 +21,7 @@ let cachedAesKey = null;
 
 function baseSecurityHeaders(signalingOrigin) {
     const httpsOrigin = getSignalOrigin(signalingOrigin);
-    const connectSources = ["'self'", httpsOrigin, "https:"];
+    const connectSources = ["'self'", httpsOrigin, "https:", "wss:"];
     const csp = [
         "default-src 'self'",
         "script-src 'self'",
