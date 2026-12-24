@@ -1596,6 +1596,31 @@ export class OsmiumRemoteSession {
         this._sendAppPacket(buildInputKey(vk, 0, false, Boolean(ext)));
     }
 
+    async sendKeyCombination(keys) {
+        if (this.disposed || this.viewOnly || !Array.isArray(keys) || keys.length < 1 || keys.length > 4) return false;
+        if (keys.length === 3 && keys.some(k => k.vk === 0xa2 || k.vk === 0xa3) &&
+            keys.some(k => k.vk === 0xa4 || k.vk === 0xa5) && keys.some(k => k.vk === 0x2e)) {
+            return Boolean(await this._sendAppPacket(buildControlSystemAction(1)));
+        }
+        const pressed = [];
+        try {
+            for (const key of keys) {
+                if (!key || !Number.isInteger(key.vk)) return false;
+                const previous = pressed.findIndex(p => p.vk === key.vk && Boolean(p.ext) === Boolean(key.ext));
+                if (previous !== -1) {
+                    const [old] = pressed.splice(previous, 1);
+                    if (!await this._sendAppPacket(buildInputKey(old.vk, 0, false, Boolean(old.ext)))) return false;
+                }
+                if (this.disposed) return false;
+                if (!await this._sendAppPacket(buildInputKey(key.vk, 0, true, Boolean(key.ext)))) return false;
+                pressed.push(key);
+            }
+            return true;
+        } finally {
+            for (const key of pressed.reverse()) await this._sendAppPacket(buildInputKey(key.vk, 0, false, Boolean(key.ext)));
+        }
+    }
+
     _startLoopsAndInput() {
         this.pingTimer = setInterval(() => {
             const route = this.relayRoutes.video;

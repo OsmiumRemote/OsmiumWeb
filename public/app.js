@@ -11,6 +11,8 @@ import {
     OsmiumRemoteSession
 } from "./relay-session.js";
 import { renderQrToCanvas } from "./qr.js";
+import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
+import { installFloatingKeyboard } from "./floating-keyboard.js";
 
 const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
@@ -84,6 +86,123 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+let floatingKeyboard = null;
+let selectedVirtualKeys = [];
+let savedShortcuts = [];
+let shortcutPage = 0;
+let shortcutRevision = 0;
+let shortcutsLoaded = false;
+let shortcutsBusy = false;
+
+async function loadWebShortcuts() {
+    const result = await apiRequest("/web-api/shortcuts");
+    if (!result.ok || !result.json?.ok) throw new Error("load failed");
+    savedShortcuts = Array.isArray(result.json.data?.shortcuts) ? result.json.data.shortcuts : [];
+    shortcutRevision = Number(result.json.data?.revision) || 0;
+    shortcutsLoaded = true;
+    renderWebShortcuts();
+}
+
+async function saveWebShortcuts(next) {
+    if (shortcutsBusy || !shortcutsLoaded) return false;
+    shortcutsBusy = true;
+    try {
+        const result = await apiRequest("/web-api/shortcuts", { method: "POST", csrf: true, body: { shortcuts: next, revision: shortcutRevision } });
+        if (result.status === 409) {
+            await loadWebShortcuts();
+            showToast("快捷键已在其他设备更改，已刷新，请重试");
+            return false;
+        }
+        if (!result.ok || !result.json?.ok) throw new Error("save failed");
+        savedShortcuts = next; shortcutRevision = result.json.data.revision;
+        renderWebShortcuts(); return true;
+    } catch { showToast("快捷键保存失败，请检查网络和登录状态"); return false; }
+    finally { shortcutsBusy = false; }
+}
+
+function renderWebShortcuts() {
+    const list = $("keyboard-saved-shortcuts");
+    if (!list) return;
+    list.replaceChildren();
+    list.classList.toggle("hidden", !savedShortcuts.length);
+    if (savedShortcuts.length) floatingKeyboard?.ensureHeight(160);
+    const pageSize = 4;
+    const pageCount = Math.max(1, Math.ceil(savedShortcuts.length / pageSize));
+    shortcutPage = Math.min(shortcutPage, pageCount - 1);
+    for (const [offset, shortcut] of savedShortcuts.slice(shortcutPage * pageSize, (shortcutPage + 1) * pageSize).entries()) {
+        const index = shortcutPage * pageSize + offset;
+        const entry = document.createElement("span"); entry.className = "keyboard-saved-entry";
+        const run = document.createElement("button"); run.type = "button"; run.textContent = shortcut.name;
+        run.title = shortcut.keys.join(" + ");
+        run.onclick = async () => {
+            const keys = shortcut.keys.map(keySpec);
+            if (!state.session || keys.some(k => !k)) { showToast("快捷键包含不支持的按键"); return; }
+            run.disabled = true;
+            try { if (!await state.session.sendKeyCombination(keys)) showToast("快捷键发送失败"); }
+            finally { run.disabled = false; }
+        };
+        const remove = document.createElement("button"); remove.type = "button"; remove.className = "keyboard-delete-shortcut";
+        remove.textContent = "×"; remove.setAttribute("aria-label", `删除快捷键 ${shortcut.name}`);
+        remove.onclick = () => {
+            if (window.confirm(`确定删除快捷键“${shortcut.name}”吗？`)) {
+                void saveWebShortcuts(savedShortcuts.filter((_, i) => i !== index));
+            }
+        };
+        entry.append(run, remove); list.appendChild(entry);
+    }
+    if (pageCount > 1) {
+        const previous = document.createElement("button"); previous.type = "button"; previous.className = "mkey-btn";
+        previous.textContent = "‹"; previous.setAttribute("aria-label", "上一页快捷键"); previous.disabled = shortcutPage === 0;
+        previous.onclick = () => { shortcutPage--; renderWebShortcuts(); };
+        const page = document.createElement("span"); page.textContent = `${shortcutPage + 1}/${pageCount}`;
+        const next = document.createElement("button"); next.type = "button"; next.className = "mkey-btn";
+        next.textContent = "›"; next.setAttribute("aria-label", "下一页快捷键"); next.disabled = shortcutPage === pageCount - 1;
+        next.onclick = () => { shortcutPage++; renderWebShortcuts(); };
+        list.append(previous, page, next);
+    }
+}
+
+function renderSelectedVirtualKeys() {
+    const box = $("keyboard-selected-keys");
+    if (!box) return;
+    box.replaceChildren();
+    if (!selectedVirtualKeys.length) {
+        const empty = document.createElement("span");
+        empty.className = "keyboard-empty";
+        empty.textContent = "选择或按下最多 4 个按键";
+        box.appendChild(empty);
+    }
+    selectedVirtualKeys.forEach((item, index) => {
+        const tag = document.createElement("span");
+        tag.className = "keyboard-key-tag";
+        tag.append(document.createTextNode(item.label));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", `移除 ${item.label}`);
+        remove.onclick = () => {
+            selectedVirtualKeys.splice(index, 1);
+            renderSelectedVirtualKeys();
+        };
+        tag.appendChild(remove);
+        box.appendChild(tag);
+    });
+    const codes = selectedVirtualKeys.map(key => key.code);
+    document.querySelectorAll("[data-key-code]").forEach(btn => btn.classList.toggle("active", codes.includes(btn.dataset.keyCode)));
+}
+
+function addSelectedVirtualKey(code, label) {
+    if (!keySpec(code)) return;
+    if (selectedVirtualKeys.length >= 4) { showToast("组合键最多选择 4 个按键"); return; }
+    selectedVirtualKeys.push({ code, label });
+    renderSelectedVirtualKeys();
+}
+
+function clearSelectedVirtualKeys() {
+    selectedVirtualKeys = [];
+    renderSelectedVirtualKeys();
+}
 
 function loadSettings() {
     try {
@@ -2403,7 +2522,7 @@ function startRemoteSession(opts) {
     $("tb-display-select").textContent = "";
     syncWinSelect($("tb-display-select"));
 
-    const showMobileKb = !opts.viewOnly && (Boolean(state.caps.hasTouch) || window.matchMedia("(max-width: 820px)").matches);
+    const showMobileKb = !opts.viewOnly;
     const canFullscreen = typeof $("session-view").requestFullscreen === "function";
     $("tb-btn-mouse").classList.toggle("hidden", opts.viewOnly || !state.caps.hasPointerLock);
     $("tb-btn-mouse").classList.remove("active");
@@ -2543,13 +2662,7 @@ function releaseMobileMods() {
 function updateMobileImeViewportOffset() {
     const bar = $("mobile-ime-bar");
     if (!bar || bar.classList.contains("hidden")) return;
-    if (window.visualViewport) {
-        const vv = window.visualViewport;
-        const offset = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
-        bar.style.bottom = `${offset}px`;
-    } else {
-        bar.style.bottom = "0px";
-    }
+    floatingKeyboard?.restore();
 }
 
 function showMobileImeBar() {
@@ -2558,19 +2671,23 @@ function showMobileImeBar() {
     bar.classList.remove("hidden");
     $("tb-btn-keyboard").classList.add("active");
     updateMobileImeViewportOffset();
+    shortcutsLoaded = false;
+    savedShortcuts = [];
+    renderWebShortcuts();
+    void loadWebShortcuts().catch(() => showToast("无法加载账号快捷键"));
     const inp = $("mobile-ime-input");
     if (inp) {
         inp.value = "";
-        inp.focus();
     }
 }
 
 function hideMobileImeBar() {
     releaseMobileMods();
+    clearSelectedVirtualKeys();
+    $("keyboard-save-row")?.classList.add("hidden");
     const bar = $("mobile-ime-bar");
     if (bar) {
         bar.classList.add("hidden");
-        bar.style.bottom = "0px";
     }
     const btn = $("tb-btn-keyboard");
     if (btn) btn.classList.remove("active");
@@ -2992,9 +3109,18 @@ function bindGlobalUi() {
         else hideMobileImeBar();
     };
     $("btn-mobile-ime-hide").onclick = () => hideMobileImeBar();
-    $("mobile-ime-form").onsubmit = (e) => {
+    $("mobile-ime-form").onsubmit = async (e) => {
         e.preventDefault();
         if (!state.session) return;
+        if ($("keyboard-combo-mode").checked) {
+            if (!selectedVirtualKeys.length) return;
+            const keys = selectedVirtualKeys.map(item => item.code).sort((a, b) =>
+                Number(/^(Control|Shift|Alt|Meta)/.test(b)) - Number(/^(Control|Shift|Alt|Meta)/.test(a)))
+                .map(keySpec).filter(Boolean);
+            const sent = await state.session.sendKeyCombination(keys);
+            if (sent) clearSelectedVirtualKeys();
+            return;
+        }
         const inp = $("mobile-ime-input");
         const val = inp.value;
         if (val) {
@@ -3014,33 +3140,84 @@ function bindGlobalUi() {
             releaseMobileMods();
         }
     });
-    document.querySelectorAll("[data-mmod]").forEach((btn) => {
-        btn.onclick = () => {
-            if (!state.session) return;
-            const mod = btn.dataset.mmod;
-            const vk = mod === "ctrl" ? 0x11 : 0x12;
-            const next = !mobileMods[mod];
-            mobileMods[mod] = next;
-            btn.classList.toggle("active", next);
-            state.session.sendVirtualKey(vk, next, false);
-        };
-    });
-    const mkeyMap = {
-        esc: [0x1B, false],
-        tab: [0x09, false],
-        win: [0x5B, true],
-        bksp: [0x08, false],
-        enter: [0x0D, false]
+    const fullKeyboard = $("full-keyboard");
+    floatingKeyboard = installFloatingKeyboard($("mobile-ime-bar"), $("keyboard-drag-handle"), $("keyboard-resize-handle"));
+    for (const row of KEYBOARD_ROWS) {
+        const rowEl = document.createElement("div");
+        rowEl.className = "full-keyboard-row";
+        for (const [label, code] of row) {
+            if (!keySpec(code)) continue;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "mkey-btn" + (code === "Space" ? " mkey-space" : "");
+            button.textContent = label;
+            button.dataset.keyCode = code;
+            rowEl.appendChild(button);
+        }
+        fullKeyboard.appendChild(rowEl);
+    }
+    $("keyboard-expand").onclick = event => {
+        const expanded = !fullKeyboard.classList.toggle("hidden");
+        event.currentTarget.setAttribute("aria-expanded", String(expanded));
+        event.currentTarget.textContent = expanded ? "收起 ⌃" : "展开 ⌄";
+        floatingKeyboard?.setExpanded();
     };
-    document.querySelectorAll("[data-mkey]").forEach((btn) => {
-        btn.onclick = () => {
-            if (!state.session) return;
-            const spec = mkeyMap[btn.dataset.mkey];
-            if (!spec) return;
-            state.session.sendKeyTap(spec[0], spec[1]);
-            releaseMobileMods();
-        };
+    $("keyboard-combo-mode").onchange = event => {
+        const enabled = event.currentTarget.checked;
+        if (enabled) state.session?._releaseAllHeldInputs();
+        $("mobile-ime-input").classList.toggle("hidden", enabled);
+        $("keyboard-selected-keys").classList.toggle("hidden", !enabled);
+        $("keyboard-clear-combination").classList.toggle("hidden", !enabled);
+        $("keyboard-save-shortcut").classList.toggle("hidden", !enabled);
+        if (!enabled) $("keyboard-save-row").classList.add("hidden");
+        $("mobile-ime-form").querySelector('button[type="submit"]').textContent = enabled ? "发送组合键" : t("key_send");
+        clearSelectedVirtualKeys();
+    };
+    $("keyboard-clear-combination").onclick = clearSelectedVirtualKeys;
+    $("keyboard-save-shortcut").onclick = () => {
+        if (!selectedVirtualKeys.length) { showToast("请先选择按键"); return; }
+        if (!shortcutsLoaded) { showToast("快捷键尚未加载，请稍后再试"); return; }
+        $("keyboard-save-row").classList.remove("hidden");
+        $("keyboard-shortcut-name").value = "";
+        floatingKeyboard?.ensureHeight(190);
+        $("keyboard-shortcut-name").focus();
+    };
+    $("keyboard-cancel-save").onclick = () => $("keyboard-save-row").classList.add("hidden");
+    $("keyboard-confirm-save").onclick = async () => {
+        const name = $("keyboard-shortcut-name").value.trim();
+        if (!name || Array.from(name).length > 32) { showToast("请输入不超过 32 个字符的名称"); return; }
+        if (!selectedVirtualKeys.length || savedShortcuts.length >= 64) return;
+        const keys = selectedVirtualKeys.map(item => item.code).sort((a, b) =>
+            Number(/^(Control|Shift|Alt|Meta)/.test(b)) - Number(/^(Control|Shift|Alt|Meta)/.test(a)));
+        if (await saveWebShortcuts([...savedShortcuts, { name, keys }])) $("keyboard-save-row").classList.add("hidden");
+    };
+    $("mobile-ime-bar").addEventListener("click", event => {
+        const btn = event.target.closest("[data-key-code]");
+        if (!btn || !state.session) return;
+        const spec = keySpec(btn.dataset.keyCode);
+        if (!spec) return;
+        if (!$("keyboard-combo-mode").checked) {
+            state.session.sendKeyTap(spec.vk, spec.ext);
+            return;
+        }
+        addSelectedVirtualKey(btn.dataset.keyCode, btn.textContent.trim());
     });
+    document.addEventListener("keydown", event => {
+        if (!state.session || $("mobile-ime-bar").classList.contains("hidden") ||
+            !$("keyboard-combo-mode").checked || event.target === $("keyboard-shortcut-name") || !$("modal-backdrop").classList.contains("hidden") ||
+            !keySpec(event.code)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const item = KEYBOARD_ROWS.flat().find(([, code]) => code === event.code);
+        addSelectedVirtualKey(event.code, item?.[0] || event.code);
+    }, true);
+    document.addEventListener("keyup", event => {
+        if (!state.session || $("mobile-ime-bar").classList.contains("hidden") ||
+            !$("keyboard-combo-mode").checked || event.target === $("keyboard-shortcut-name") || !keySpec(event.code)) return;
+        event.preventDefault();
+        event.stopPropagation();
+    }, true);
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", updateMobileImeViewportOffset);
         window.visualViewport.addEventListener("scroll", updateMobileImeViewportOffset);

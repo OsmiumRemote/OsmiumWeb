@@ -563,20 +563,33 @@
   </div>
 
   <div id="mobile-ime-bar" class="mobile-ime-bar hidden">
-    <div class="mobile-key-strip">
-      <button type="button" class="mkey-btn" data-mkey="esc">Esc</button>
-      <button type="button" class="mkey-btn" data-mkey="tab">Tab</button>
-      <button type="button" class="mkey-btn" data-mmod="ctrl">Ctrl</button>
-      <button type="button" class="mkey-btn" data-mmod="alt">Alt</button>
-      <button type="button" class="mkey-btn" data-mkey="win">Win</button>
-      <button type="button" class="mkey-btn" data-mkey="bksp">⌫</button>
-      <button type="button" class="mkey-btn" data-mkey="enter">↵</button>
-      <button id="btn-mobile-ime-hide" type="button" class="mkey-btn close" data-i18n="key_hide">收起</button>
+    <div class="keyboard-header">
+      <div id="keyboard-drag-handle" class="keyboard-drag-handle" title="拖动键盘位置">键盘 ⋮⋮</div>
+      <button id="btn-mobile-ime-hide" type="button" class="keyboard-close" aria-label="关闭键盘" title="关闭键盘">×</button>
     </div>
+    <div id="keyboard-saved-shortcuts" class="keyboard-saved-shortcuts hidden" aria-label="已保存的快捷键"></div>
+    <div class="mobile-key-strip">
+      <label class="keyboard-combo-toggle"><input id="keyboard-combo-mode" type="checkbox">组合键</label>
+      <button type="button" class="mkey-btn" data-key-code="ControlLeft">Ctrl</button>
+      <button type="button" class="mkey-btn" data-key-code="ShiftLeft">Shift</button>
+      <button type="button" class="mkey-btn" data-key-code="AltLeft">Alt</button>
+      <button type="button" class="mkey-btn" data-key-code="MetaLeft">Win</button>
+      <button id="keyboard-save-shortcut" type="button" class="mkey-btn hidden">保存快捷键</button>
+      <button id="keyboard-expand" type="button" class="mkey-btn" aria-expanded="false" aria-controls="full-keyboard">展开 ⌄</button>
+    </div>
+    <div id="keyboard-save-row" class="mobile-ime-row hidden">
+      <input id="keyboard-shortcut-name" class="mobile-ime-input" type="text" maxlength="32" placeholder="为快捷键命名">
+      <button id="keyboard-confirm-save" type="button" class="mkey-btn">保存</button>
+      <button id="keyboard-cancel-save" type="button" class="mkey-btn">取消</button>
+    </div>
+    <div id="full-keyboard" class="full-keyboard hidden" aria-label="完整键盘"></div>
     <form id="mobile-ime-form" class="mobile-ime-row" novalidate>
       <input id="mobile-ime-input" class="mobile-ime-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-i18n-placeholder="ph_mobile_ime" placeholder="输入文字发送到远程电脑">
+      <div id="keyboard-selected-keys" class="mobile-ime-input keyboard-selected-keys hidden" aria-label="已选择的组合键" aria-live="polite"><span class="keyboard-empty">选择或按下最多 4 个按键</span></div>
+      <button id="keyboard-clear-combination" type="button" class="mkey-btn hidden">取消</button>
       <button type="submit" class="mobile-ime-send" data-i18n="key_send">发送</button>
     </form>
+    <button id="keyboard-resize-handle" type="button" class="keyboard-resize-handle" aria-label="拖动调整键盘大小" title="拖动调整大小">◢</button>
   </div>
 </section>
 
