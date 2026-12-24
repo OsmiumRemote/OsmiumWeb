@@ -51,17 +51,52 @@ const PATH_PROBE_TIMEOUT_MS = 3500;
 const OPUS_CONFIG = { codec: "opus", sampleRate: 48000, numberOfChannels: 2 };
 const relayCaps = ["community-relay-v2", "community-relay-queue", "community-relay-quality-v1", "audio-sep-v2"];
 const DIRECT_REORDER_MIN_MS = 120, DIRECT_REORDER_MAX_MS = 240, DIRECT_MAX_BUFFERED_FRAMES = 32;
+if (typeof WebSocket === "function") relayCaps.push("community-relay-wss-v1");
 const WORKLET_SCRIPT_URL = (typeof document !== "undefined" && document.currentScript && document.currentScript.src)
     ? new URL(document.currentScript.src).pathname
     : "/audio-worklet.js";
+
+function measureSocketPath(url, signal) {
+    const samples = [0, 0];
+    return new Promise(resolve => {
+        let socket;
+        try { socket = new WebSocket(url); } catch { return resolve(samples); }
+        let index = 0, nonce, sentAt;
+        const timer = setTimeout(finish, PATH_PROBE_TIMEOUT_MS);
+        function finish() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+            socket.close();
+            resolve(samples);
+        }
+        function ping() {
+            if (socket.readyState !== WebSocket.OPEN) return finish();
+            nonce = bytesToHex(randomBytes(8)).toLowerCase();
+            sentAt = performance.now();
+            socket.send(nonce);
+        }
+        signal.addEventListener("abort", finish, { once: true });
+        socket.onopen = ping;
+        socket.onmessage = event => {
+            if (event.data !== nonce) return finish();
+            samples[index++] = Math.max(1, Math.min(2500, Math.round(performance.now() - sentAt)));
+            if (index === samples.length) finish();
+            else ping();
+        };
+        socket.onclose = finish;
+        socket.onerror = finish;
+    });
+}
 
 async function measureRelayPath(candidate, signal) {
     const samples = [0, 0];
     try {
         const url = new URL(candidate?.url);
-        if (signal.aborted || url.protocol !== "https:" || url.pathname !== "/relay" ||
+        if (signal.aborted || !["https:", "wss:"].includes(url.protocol) || url.pathname !== "/relay" ||
             url.username || url.password || url.search || url.hash) return samples;
         url.pathname = "/relay-ping";
+        if (url.protocol === "wss:") return measureSocketPath(url, signal);
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(PATH_PROBE_TIMEOUT_MS)]);
         for (let i = 0; i < samples.length; i++) {
             const nonce = bytesToHex(randomBytes(8)).toLowerCase();
@@ -286,7 +321,7 @@ export class SignalingHubClient {
 
     _requestRelayPathProbe() {
         clearTimeout(this.pathProbeTimer);
-        if (!this.registered || !this.send({ type: "relay_path_request" })) return;
+        if (!this.registered || !this.send({ type: "relay_path_request", transportCaps: relayCaps })) return;
         this.pathProbeTimer = setTimeout(() => this._requestRelayPathProbe(), 35000 + Math.random() * 10000);
     }
 
@@ -830,16 +865,23 @@ export class OsmiumRemoteSession {
         }
         try {
             const url = new URL(path);
-            if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+            if (!["https:", "wss:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
                 url.pathname !== (isAudio ? "/relay-audio" : "/relay")) throw new Error("Invalid relay endpoint");
             url.searchParams.set("sessionId", this.sessionId);
             url.searchParams.set("role", "client");
             url.searchParams.set("routeId", route.id);
-            if (!offer.browserProof) throw new Error("Missing browser admission proof");
-            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
-            if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
-            route.admissionToken = token;
-            const ws = new HttpsChannel(url, { "X-Osmium-Proof": bytesToHex(digest).toLowerCase() });
+            let headers;
+            if (offer.browserProof === true) {
+                const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+                if (this.disposed || this.relayRoutes[channel] !== route || route.failed) return;
+                route.admissionToken = token;
+                headers = { "X-Osmium-Proof": bytesToHex(digest).toLowerCase() };
+            } else if (url.protocol === "wss:" && offer.legacyBrowserAuth === true) {
+                headers = { socketTicket: token };
+            } else {
+                throw new Error("Missing browser admission proof");
+            }
+            const ws = new HttpsChannel(url, headers);
             route.ws = ws;
             route.timer = setTimeout(() => this._reportRelayFailure(channel, route,
                 ws.readyState === HttpsChannel.CONNECTING ? "relay_unreachable" : "unknown"), RELAY_CONNECT_TIMEOUT_MS);

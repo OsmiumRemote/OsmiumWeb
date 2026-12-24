@@ -48,11 +48,17 @@ export class HttpsChannel {
 
     constructor(endpoint, relayHeaders = null) {
         this.url = new URL(endpoint);
-        if (this.url.protocol !== "https:" || this.url.username || this.url.password || this.url.hash) {
+        const socketRoute = !!relayHeaders && this.url.protocol === "wss:";
+        if ((!socketRoute && this.url.protocol !== "https:") || this.url.username || this.url.password || this.url.hash) {
             throw new TypeError("Expected HTTPS");
         }
         this.relay = !!relayHeaders;
         this.protocol = "";
+        if (socketRoute) {
+            this.openSocket(relayHeaders);
+            return;
+        }
+        if (relayHeaders?.socketTicket) throw new Error("Expected secure WebSocket relay");
         if (typeof PerformanceObserver === "function") {
             this.observer = new PerformanceObserver(entries => {
                 for (const event of entries.getEntries()) {
@@ -78,6 +84,31 @@ export class HttpsChannel {
         }
         return fetch(this.url, { method, body, headers: fields, signal, redirect: "error",
             credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+    }
+
+    openSocket(headers) {
+        const proof = headers["X-Osmium-Proof"];
+        const ticket = headers.socketTicket;
+        if (!this.relay || this.url.protocol !== "wss:" || this.readyState !== 0 ||
+            !["/relay", "/relay-audio"].includes(this.url.pathname) ||
+            !channelKey.test(proof ?? ticket ?? "") || (proof && ticket)) throw new Error("Invalid relay upgrade");
+        const admission = proof ? "relay-proof." + proof : "relay-auth." + ticket;
+        const socket = this.socket = new WebSocket(this.url, ["osmium-relay-v2", admission]);
+        socket.binaryType = "arraybuffer";
+        socket.onopen = () => {
+            if (socket.protocol !== "osmium-relay-v2") return this.fail();
+            if (this.readyState !== 0) return;
+            this.protocol = "WSS";
+            this.readyState = 1;
+            this.onopen?.();
+        };
+        socket.onmessage = ({ data }) => {
+            if (this.readyState !== 1) return;
+            if (typeof data === "string" ? data.length > 4096 : data.byteLength > 131072) return this.fail();
+            this.onmessage?.({ data });
+        };
+        socket.onerror = () => this.fail();
+        socket.onclose = event => this.close(event.wasClean ? event.code : 1006, false);
     }
 
     async start(headers) {
@@ -172,6 +203,11 @@ export class HttpsChannel {
         if (this.relay ? data.length > (text ? 512 : 131072) : !text || data.length > 262144) {
             throw new RangeError("Invalid payload");
         }
+        if (this.socket) {
+            if (this.socket.bufferedAmount + data.length > 2097152) return this.fail();
+            this.socket.send(value);
+            return;
+        }
         let packet = data;
         if (this.relay) {
             packet = new Uint8Array(4 + data.length);
@@ -236,6 +272,7 @@ export class HttpsChannel {
         this.observer?.disconnect();
         clearInterval(this.timer);
         this.lifetime.abort();
+        this.socket?.close();
         this.pending.length = 0;
         if (notify && this.key) this.request("DELETE", {}, null, AbortSignal.timeout(2000)).catch(() => {});
         queueMicrotask(() => this.onclose?.({ code, wasClean: code === 1000 }));

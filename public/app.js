@@ -1,4 +1,4 @@
-import { DEFAULT_SIGNALING_URL, DEFAULT_VIDEO_RESOLUTION, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS, normalizeVideoResolution } from "../src/web-config.js";
+import { DEFAULT_SIGNALING_URL, DEFAULT_VIDEO_RESOLUTION, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normalizeVideoResolution } from "../src/web-config.js";
 import {
     setLocale,
     getLocale,
@@ -77,6 +77,7 @@ const state = {
     qrExpiresAtMs: 0,
     qrVisualState: "idle",
     qrGeneration: 0,
+    qrRequest: null,
     qrScannedUser: "",
     qrScannedAvatar: null,
     pendingCaptchaContext: null,
@@ -468,10 +469,11 @@ async function loadAgreements(changed = false) {
     }
 }
 
-async function apiRequest(path, { method = "GET", body = null, csrf = false } = {}) {
+async function apiRequest(path, { method = "GET", body = null, csrf = false, qrChallenge, signal } = {}) {
     const headers = { Accept: "application/json" };
-    const needsAgreements = method === "POST" &&
-        /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/create|recovery\/login\/(send-code|confirm))$/.test(path);
+    const createQr = path === "/api/auth/qr/create";
+    const needsAgreements = method === "POST" && (createQr ||
+        /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
     const generation = state.agreementRequest;
     if (needsAgreements) {
         if (!agreementsAccepted()) {
@@ -482,10 +484,16 @@ async function apiRequest(path, { method = "GET", body = null, csrf = false } = 
         headers["X-Osmium-Privacy"] = state.agreements.privacy;
     }
     if (body !== null) headers["Content-Type"] = "application/json";
-    if (csrf && state.csrfToken) headers["X-CSRF-Token"] = state.csrfToken;
-    const resp = await fetch(path, {
+    if (createQr) {
+        headers["X-Client-Version"] = WEB_CLIENT_VERSION;
+        headers["X-Osmium-Client-Scope"] = "web";
+        headers["X-Osmium-QR-Challenge"] = qrChallenge;
+    } else if (csrf && state.csrfToken) headers["X-CSRF-Token"] = state.csrfToken;
+    const resp = await fetch(createQr ? new URL(path, DEFAULT_SIGNALING_URL) : path, {
         method,
-        credentials: "same-origin",
+        signal,
+        credentials: createQr ? "omit" : "same-origin",
+        redirect: createQr ? "error" : "follow",
         headers,
         body: body !== null ? JSON.stringify(body) : undefined
     });
@@ -1036,6 +1044,9 @@ function exitRecoveryFlow() {
 
 function stopWebQrLogin(cancelRemote = false) {
     state.qrGeneration += 1;
+    state.qrRequest?.abort();
+    state.qrRequest = null;
+    if (state.authChallengeKind === "qr_create") stopAuthPolling();
     if (state.qrPollTimer) {
         clearInterval(state.qrPollTimer);
         state.qrPollTimer = null;
@@ -1236,23 +1247,46 @@ async function startWebQrLogin() {
     if (!agreementsAccepted()) return;
     stopWebQrLogin(false);
     const gen = state.qrGeneration;
+    const request = new AbortController();
+    const { signal } = request;
+    state.qrRequest = request;
+    const timeout = setTimeout(() => request.abort(), 30000);
     applyWebQrState("loading");
     try {
-        const res = await apiRequest("/web-api/auth/qr/create", { method: "POST", body: {} });
+        const prepared = await apiRequest("/web-api/auth/qr/prepare", { method: "POST", body: {}, signal });
         if (gen !== state.qrGeneration || state.user) return;
-        if (res.status === 202 && res.json?.data?.captcha_url) {
-            runAuthCaptchaChallenge(res.json.data.captcha_url, "qr_create", gen, res.json.data.challenge_id);
+        const { device_id, challenge } = prepared.json?.data ?? {};
+        if (!prepared.ok || !prepared.json?.ok || !device_id || !challenge) return applyWebQrState("failed");
+        const res = await apiRequest("/api/auth/qr/create", {
+            method: "POST", qrChallenge: challenge, signal,
+            body: { device_id, device_name: "Osmium Web", os_version: "Web" }
+        });
+        if (gen !== state.qrGeneration || state.user) return;
+        const data = res.json?.data;
+        const captcha = res.status === 202;
+        if (!res.ok || !res.json?.ok || !(captcha ? data?.challenge_id : data?.qr_id && data.qr_url)) {
+            return applyWebQrState("failed");
+        }
+        const bound = await apiRequest("/web-api/auth/qr/bind", {
+            method: "POST", signal,
+            body: captcha ? { challenge, challenge_id: data.challenge_id } : { challenge, qr_id: data.qr_id }
+        });
+        if (gen !== state.qrGeneration || state.user) return;
+        if (!bound.ok || !bound.json?.ok) return applyWebQrState("failed");
+        if (captcha) {
+            const url = new URL("/captcha/" + data.challenge_id, DEFAULT_SIGNALING_URL);
+            url.searchParams.set("mode", "web");
+            runAuthCaptchaChallenge(url.href, "qr_create", gen, data.challenge_id);
             return;
         }
-        if (res.ok && res.json?.ok && res.json?.data?.qr_url) {
-            activateWebQrSession(res.json.data, gen);
-            return;
-        }
-        applyWebQrState("failed");
+        activateWebQrSession(data, gen);
     } catch {
         if (gen === state.qrGeneration && !state.user) {
             applyWebQrState("failed");
         }
+    } finally {
+        clearTimeout(timeout);
+        if (state.qrRequest === request) state.qrRequest = null;
     }
 }
 

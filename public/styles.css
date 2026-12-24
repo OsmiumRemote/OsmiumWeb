@@ -228,6 +228,12 @@ button, input, select, textarea {
     line-height: 1.6;
     color: var(--win-text);
 }
+.auth-agreements > div:not(.auth-notices):not(#legal-status) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    column-gap: 4px;
+}
 .auth-agreements label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 .auth-agreements input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
 .auth-agreements a { color: var(--win-accent); text-underline-offset: 3px; }

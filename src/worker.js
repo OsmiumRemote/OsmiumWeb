@@ -5,6 +5,8 @@ const DEVICE_COOKIE = "osmium_web_did";
 const CHALLENGE_COOKIE = "osmium_web_ch";
 const OAUTH_COOKIE = "osmium_web_oa";
 const QR_COOKIE = "osmium_web_qr";
+const QR_SETUP_COOKIE = "osmium_web_qr_setup";
+const QR_SETUP_MAX_AGE_SEC = 90;
 const TWO_FA_COOKIE = "osmium_web_2fa";
 const RECOVERY_COOKIE = "osmium_web_rec";
 const SESSION_MAX_AGE_SEC = 7 * 24 * 60 * 60;
@@ -19,7 +21,7 @@ let cachedAesKey = null;
 
 function baseSecurityHeaders(signalingOrigin) {
     const httpsOrigin = getSignalOrigin(signalingOrigin);
-    const connectSources = ["'self'", httpsOrigin, "https:"];
+    const connectSources = ["'self'", httpsOrigin, "https:", "wss:"];
     const csp = [
         "default-src 'self'",
         "script-src 'self'",
@@ -67,6 +69,11 @@ function randomBase64Url(len) {
     const buf = new Uint8Array(len);
     crypto.getRandomValues(buf);
     return toBase64Url(buf);
+}
+
+async function qrChallenge(verifier) {
+    const digest = await crypto.subtle.digest("SHA-256", enc.encode(verifier));
+    return toBase64Url(new Uint8Array(digest));
 }
 
 function generateNumericDeviceId() {
@@ -418,7 +425,7 @@ async function handleWebApi(request, env, url) {
 
     const cookies = parseCookies(request);
     const agreementHeaders = {};
-    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/create|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
+    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
         for (const name of ["X-Osmium-Terms", "X-Osmium-Privacy"]) {
             const value = request.headers.get(name);
             if (!/^[0-9a-f]{64}$/.test(value || ""))
@@ -660,7 +667,7 @@ async function handleWebApi(request, env, url) {
         }
     }
 
-    if (pathname === "/web-api/auth/qr/create" && method === "POST") {
+    if (pathname === "/web-api/auth/qr/prepare" && method === "POST") {
         const dev = await ensureDeviceId(env, cookies, isSecure);
         const setCookies = dev.setCookie ? [dev.setCookie] : [];
         const prevQr = await openCookie(env, QR_COOKIE, cookies[QR_COOKIE]);
@@ -676,66 +683,41 @@ async function handleWebApi(request, env, url) {
                 });
             } catch {}
         }
-        try {
-            const res = await upstreamFetch(env, signalingOrigin, "/api/auth/qr/create", {
-                method: "POST",
-                headers: { "Content-Type": "application/json", ...agreementHeaders },
-                body: JSON.stringify({
-                    device_id: dev.deviceId,
-                    device_name: "Osmium Web",
-                    os_version: "Web"
-                })
-            });
-            if (res.status === 202 && res.json?.data?.challenge_id && res.json?.data?.challenge_secret) {
-                const ch = res.json.data;
-                const chSealed = await sealCookie(env, CHALLENGE_COOKIE, {
-                    challengeId: String(ch.challenge_id),
-                    challengeSecret: String(ch.challenge_secret),
-                    deviceId: dev.deviceId,
-                    kind: "qr_create",
-                    exp: Date.now() + PENDING_MAX_AGE_SEC * 1000
-                });
-                if (!chSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin, setCookies);
-                setCookies.push(formatSetCookie(CHALLENGE_COOKIE, chSealed, PENDING_MAX_AGE_SEC, isSecure));
-                return jsonResponse({
-                    ok: true,
-                    code: res.json.code || 100,
-                    data: {
-                        challenge_id: String(ch.challenge_id),
-                        captcha_url: appendWebModeToCaptchaUrl(ch.captcha_url),
-                        expires_in: Number(ch.expires_in || 300)
-                    }
-                }, 202, signalingOrigin, setCookies);
-            }
-            if (res.ok && res.json?.ok && res.json?.data?.qr_id && res.json?.data?.poll_secret) {
-                const d = res.json.data;
-                const ttlSec = Math.max(30, Number(d.expires_in || 180));
-                const qrSealed = await sealCookie(env, QR_COOKIE, {
-                    qrId: String(d.qr_id),
-                    pollSecret: String(d.poll_secret),
-                    deviceId: dev.deviceId,
-                    exp: Number(d.expires_at || Date.now() + ttlSec * 1000)
-                });
-                if (!qrSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin, setCookies);
-                setCookies.push(formatSetCookie(QR_COOKIE, qrSealed, ttlSec + 30, isSecure));
-                return jsonResponse({
-                    ok: true,
-                    code: 0,
-                    data: {
-                        qr_url: String(d.qr_url || ""),
-                        expires_in: ttlSec,
-                        expires_at: Number(d.expires_at || Date.now() + ttlSec * 1000),
-                        poll_interval_ms: Number(d.poll_interval_ms || 1500)
-                    }
-                }, 200, signalingOrigin, setCookies);
-            }
-            return jsonResponse({
-                ok: false,
-                code: res.json?.code || 5001
-            }, res.status || 502, signalingOrigin, setCookies);
-        } catch {
-            return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin, setCookies);
+        const verifier = "webqr." + randomBase64Url(32);
+        const pending = await sealCookie(env, QR_SETUP_COOKIE, {
+            deviceId: dev.deviceId, verifier, exp: Date.now() + QR_SETUP_MAX_AGE_SEC * 1000
+        });
+        if (!pending) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin);
+        setCookies.push(formatSetCookie(QR_SETUP_COOKIE, pending, QR_SETUP_MAX_AGE_SEC, isSecure));
+        return jsonResponse({
+            ok: true, code: 0, data: { device_id: dev.deviceId, challenge: await qrChallenge(verifier) }
+        }, 200, signalingOrigin, setCookies);
+    }
+
+    if (pathname === "/web-api/auth/qr/bind" && method === "POST") {
+        const input = await readJsonPayload(request, 1024);
+        const pending = await openCookie(env, QR_SETUP_COOKIE, cookies[QR_SETUP_COOKIE]);
+        const device = await openCookie(env, DEVICE_COOKIE, cookies[DEVICE_COOKIE]);
+        if (!pending?.verifier || pending.deviceId !== device?.deviceId ||
+            !timingSafeEqual(input?.challenge, await qrChallenge(pending.verifier))) {
+            return jsonResponse({ ok: false, code: 2001 }, 403, signalingOrigin);
         }
+        const captcha = input.challenge_id !== undefined;
+        const id = captcha ? input.challenge_id : input.qr_id;
+        if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(id) || (captcha && input.qr_id !== undefined)) {
+            return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
+        }
+        const name = captcha ? CHALLENGE_COOKIE : QR_COOKIE;
+        const binding = captcha
+            ? { kind: "qr_create", challengeId: id, challengeSecret: pending.verifier }
+            : { qrId: id, pollSecret: pending.verifier };
+        const sealed = await sealCookie(env, name, {
+            ...binding, deviceId: pending.deviceId, exp: Date.now() + PENDING_MAX_AGE_SEC * 1000
+        });
+        if (!sealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin);
+        const setCookies = [clearCookie(QR_SETUP_COOKIE, isSecure), formatSetCookie(name, sealed, PENDING_MAX_AGE_SEC, isSecure)];
+        if (captcha) setCookies.push(clearCookie(QR_COOKIE, isSecure));
+        return jsonResponse({ ok: true, code: 0 }, 200, signalingOrigin, setCookies);
     }
 
     if (pathname === "/web-api/auth/qr/status" && method === "GET") {
@@ -873,12 +855,14 @@ async function handleWebApi(request, env, url) {
                     }
                 }, 200, signalingOrigin, [clearCh]);
             }
-            if (ch.kind === "qr_create" && res.ok && res.json?.ok && res.json?.data?.qr_id && res.json?.data?.poll_secret) {
+            if (ch.kind === "qr_create" && res.ok && res.json?.ok && res.json?.data?.qr_id) {
                 const d = res.json.data;
+                const pollSecret = ch.challengeSecret.startsWith("webqr.") ? ch.challengeSecret : d.poll_secret;
+                if (!pollSecret) return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin, [clearCh]);
                 const ttlSec = Math.max(30, Number(d.expires_in || 180));
                 const qrSealed = await sealCookie(env, QR_COOKIE, {
                     qrId: String(d.qr_id),
-                    pollSecret: String(d.poll_secret),
+                    pollSecret,
                     deviceId: ch.deviceId,
                     exp: Number(d.expires_at || Date.now() + ttlSec * 1000)
                 });
