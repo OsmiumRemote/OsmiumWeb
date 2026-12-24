@@ -26,8 +26,6 @@ const DEFAULT_SETTINGS = {
     codec: 1,
     audioEnabled: true,
     audioVolume: 1,
-    relativeMouse: false,
-    keyboardLock: true,
     gamepadEnabled: true,
     clipboardEnabled: true,
     theme: "light",
@@ -1935,10 +1933,6 @@ function applyCapabilitiesToUi() {
     }
 
     $("row-audio").classList.toggle("hidden", !caps.canAudioDecode);
-    $("row-pointer-lock").classList.toggle("hidden", !caps.hasPointerLock);
-    $("row-pointer-lock-divider").classList.toggle("hidden", !caps.hasPointerLock || !caps.canAudioDecode);
-    $("row-keyboard-lock").classList.toggle("hidden", !caps.hasKeyboardLock);
-    $("row-keyboard-lock-divider").classList.toggle("hidden", !caps.hasKeyboardLock);
     $("row-gamepad").classList.toggle("hidden", !caps.hasGamepad);
     $("row-gamepad-divider").classList.toggle("hidden", !caps.hasGamepad);
 
@@ -1985,8 +1979,6 @@ function syncSettingsToControls() {
         $("set-codec").value = String(state.settings.codec);
     }
     $("set-audio").checked = Boolean(state.settings.audioEnabled);
-    $("set-relative-mouse").checked = Boolean(state.settings.relativeMouse);
-    $("set-keyboard-lock").checked = Boolean(state.settings.keyboardLock);
     $("set-gamepad").checked = Boolean(state.settings.gamepadEnabled);
     $("set-clipboard").checked = Boolean(state.settings.clipboardEnabled);
     $("set-theme").value = state.settings.theme;
@@ -2509,6 +2501,10 @@ function startRemoteSession(opts) {
         showToast(t("cooldown_toast", { sec }));
         return;
     }
+    // Request clipboard access while the connect action still has user activation.
+    if (!opts.viewOnly && state.settings.clipboardEnabled && navigator.clipboard?.readText) {
+        navigator.clipboard.readText().catch(() => {});
+    }
     if (state.session) {
         state.session.close(true, false);
         state.session = null;
@@ -2531,10 +2527,6 @@ function startRemoteSession(opts) {
 
     const showMobileKb = !opts.viewOnly;
     const canFullscreen = typeof $("session-view").requestFullscreen === "function";
-    $("tb-btn-mouse").classList.toggle("hidden", opts.viewOnly || !state.caps.hasPointerLock);
-    $("tb-btn-mouse").classList.remove("active");
-    $("tb-btn-kblock").classList.toggle("hidden", opts.viewOnly || !state.caps.hasKeyboardLock);
-    $("tb-btn-kblock").classList.remove("active");
     $("tb-btn-audio").classList.toggle("hidden", !state.caps.canAudioDecode);
     $("tb-btn-audio").classList.toggle("active", Boolean(state.settings.audioEnabled));
     $("tb-btn-keyboard").classList.toggle("hidden", !showMobileKb);
@@ -2575,9 +2567,6 @@ function startRemoteSession(opts) {
             established: () => {
                 $("session-loading").classList.add("hidden");
                 showWindowsFpsLimitNotice();
-                if (!opts.viewOnly && state.settings.relativeMouse && state.caps.hasPointerLock) {
-                    session.setRelativeMouse(true);
-                }
             },
             stats: (st) => {
                 session.latestVideoStats = st;
@@ -2621,9 +2610,6 @@ function startRemoteSession(opts) {
                 }
                 syncWinSelect(sel);
                 if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "display") renderSessionMoreMenu("display");
-            },
-            pointerLock: (locked) => {
-                $("tb-btn-mouse").classList.toggle("active", locked);
             },
             nativeMouse: (active) => $("tb-btn-native-mouse").classList.toggle("active", Boolean(active)),
             clipboardText: (text) => {
@@ -2773,70 +2759,132 @@ function openClipboardDialog() {
     });
 }
 
+function closeSessionMoreMenu() {
+    $("session-more-menu").classList.add("hidden");
+    $("tb-btn-actions").setAttribute("aria-expanded", "false");
+}
+
+function toggleSessionMoreMenu() {
+    if (!$('session-more-menu').classList.contains('hidden')) { closeSessionMoreMenu(); return; }
+    renderSessionMoreMenu();
+    $("session-more-menu").classList.remove("hidden");
+    $("tb-btn-actions").setAttribute("aria-expanded", "true");
+}
+
 function updateVideoDiagnostics(session) {
     const area = $("session-diagnostics-text"), st = session?.latestVideoStats;
     if (!area || !st) return;
+    const canvas = $("remote-canvas"), rect = canvas.getBoundingClientRect();
+    const scale = st.width && st.height ? Math.min(rect.width / st.width, rect.height / st.height) : 0;
+    const physicalWidth = Math.round(st.width * scale * (window.devicePixelRatio || 1));
+    const physicalHeight = Math.round(st.height * scale * (window.devicePixelRatio || 1));
+    const route = st.connectionType === "relay" ? t("stats_route_relay") : st.connectionType === "ipv4" ? t("stats_route_ipv4") : st.connectionType === "ipv6" ? t("stats_route_ipv6") : t("stats_route_p2p");
     const recent = summarizeRecentVideoStats(session.recentVideoStats || []);
     area.value = [
-        `分辨率: ${st.width || 0} × ${st.height || 0}`,
-        `接收码率: ${Number(st.mbps || 0).toFixed(2)} Mbps`,
-        `帧率: ${Number(st.fps || 0).toFixed(1)} FPS`,
-        `延迟: ${Math.round(st.rttMs || 0)} ms`,
-        `峰值码率: ${recent?.peakMbps?.toFixed(2) ?? "—"} Mbps`,
-        `峰值延迟: ${recent?.peakRttMs ?? "—"} ms`,
-        `连接方式: ${st.connectionType || "—"}`,
-        `请求码率: ${(Number(st.requestedKbps || 0) / 1000).toFixed(2)} Mbps`,
-        `设定码率: ${(Number(st.targetKbps || 0) / 1000).toFixed(2)} Mbps`,
-        `丢帧事件 / 不完整帧 / 缺失帧 / 延迟帧: ${st.frameGapEvents ?? "—"} / ${st.incompleteFrames ?? "—"} / ${st.missingFrames ?? "—"} / ${st.lateFrames ?? "—"}`,
-        `RTP 接收: ${st.rtpVideoBytes == null ? "—" : Math.round(st.rtpVideoBytes / 1024) + " KiB"}`,
-        `RTP 丢包 / 抖动: ${st.rtpPacketsLost == null ? "—" : st.rtpPacketsLost + " / " + (Number(st.rtpJitter || 0) * 1000).toFixed(1) + " ms"}`,
-        `中继协议: ${st.relayProtocol || "—"}`,
-        `信令协议: ${st.signalProtocol || "—"}`
+        `${t("diag_route")}: ${route}`,
+        `${t("diag_received_size")}: ${st.width && st.height ? `${st.width} × ${st.height}` : "—"}`,
+        `${t("diag_display_size")}: ${physicalWidth && physicalHeight ? `${physicalWidth} × ${physicalHeight}` : "—"}`,
+        `${t("diag_codec")}: ${st.codec}`,
+        `视频链路: ${st.rtpVideoBytes != null ? "WebRTC RTP/SRTP 原生视频轨" : "云端中继兼容分片链路"}`,
+        `${t("diag_requested_rate")}: ${(st.requestedKbps / 1000).toFixed(2)} Mbps`,
+        `${t("diag_target_rate")}: ${(st.targetKbps / 1000).toFixed(2)} Mbps`,
+        `${t("diag_host_rate")}: ${Number.isFinite(Number(session.hostStatus?.bitrateKbps)) ? (Number(session.hostStatus.bitrateKbps) / 1000).toFixed(2) + " Mbps" : "—"}`,
+        `${t("diag_actual_rate")}: ${st.mbps.toFixed(2)} Mbps`,
+        `${t("diag_fps")}: ${st.fps.toFixed(1)} FPS`,
+        `${t("diag_rtt")}: ${Math.round(st.rttMs || 0)} ms`,
+        `RTP 视频累计接收: ${st.rtpVideoBytes != null ? Math.round(st.rtpVideoBytes / 1024) + " KiB" : "—"}`,
+        `RTP 丢包 / 抖动: ${st.rtpPacketsLost != null ? st.rtpPacketsLost + " / " + (st.rtpJitter * 1000).toFixed(1) + " ms" : "—"}`,
+        `${t("diag_peak_rate")}: ${recent ? recent.peakMbps.toFixed(2) + " Mbps" : "—"}`,
+        `${t("diag_peak_rtt")}: ${recent?.peakRttMs != null ? Math.round(recent.peakRttMs) + " ms" : "—"}`,
+        `${t("diag_active_fps")}: ${recent?.activeMinFps != null ? recent.activeMinFps.toFixed(1) + " FPS" : "—"}`,
+        `${t("diag_gaps")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.frameGapEvents}`,
+        `${t("diag_incomplete")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.incompleteFrames}`,
+        `${t("diag_missing")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.missingFrames}`,
+        `${t("diag_late")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.lateFrames}`,
+        `${t("diag_host_offered")}: ${st.hostWebrtcDiagnostics?.offered ?? "—"}`,
+        `${t("diag_host_sent")}: ${st.hostWebrtcDiagnostics?.sent ?? "—"}`,
+        `${t("diag_host_dropped")}: ${st.hostWebrtcDiagnostics?.dropped ?? "—"}`,
+        `${t("diag_host_queue")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.queuedBytes / 1024) + " KiB" : "—"}`,
+        `${t("diag_host_buffer")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.bufferedBytes / 1024) + " KiB" : "—"}`,
+        `发送队列容量触发丢弃: ${st.hostWebrtcDiagnostics?.dropQueue ?? "—"}`,
+        `WebRTC 缓冲超限触发丢弃: ${st.hostWebrtcDiagnostics?.dropBuffer ?? "—"}`,
+        `已丢弃帧的后续分片: ${st.hostWebrtcDiagnostics?.dropFollowup ?? "—"}`,
+        `发送异常或通道不可用丢弃: ${st.hostWebrtcDiagnostics?.dropOther ?? "—"}`,
+        `发送队列峰值: ${st.hostWebrtcDiagnostics?.peakQueue != null ? Math.round(st.hostWebrtcDiagnostics.peakQueue / 1024) + " KiB" : "—"}`,
+        `发送通道缓冲峰值: ${st.hostWebrtcDiagnostics?.peakBuffer != null ? Math.round(st.hostWebrtcDiagnostics.peakBuffer / 1024) + " KiB" : "—"}`,
+        `不完整帧缺少的分片数: ${st.diagMissingChunks ?? "—"}`,
+        `不完整关键帧: ${st.diagIncompleteKeyframes ?? "—"}`,
+        `网页待组装帧峰值: ${st.diagPeakFrames ?? "—"}`,
+        `缺帧触发关键帧恢复次数: ${st.diagLossKeyRequests ?? "—"}`,
+        `网页完整视频帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}）`,
+        `网页完整视频载荷: ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}（最大单帧 ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"}）`,
+        `网页完整帧最大到达间隔: ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
+        `网页解码队列峰值: ${st.maxDecodeQueue ?? "—"}`,
+        `网页关键帧请求: ${st.keyframeRequests ?? "—"}（当前不完整连续帧 ${st.incompleteFrameStreak ?? "—"}）`,
+        `网页直连密文/解密: ${st.directWireBytes != null ? Math.round(st.directWireBytes / 1024) + " KiB" : "—"}；${st.directDecryptSamples ?? "—"} 次，平均/最大 ${st.directDecryptAvgMs != null ? st.directDecryptAvgMs.toFixed(2) + "/" + st.directDecryptMaxMs.toFixed(2) + " ms" : "—"}`,
+        `网页完整帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}），载荷 ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}`,
+        `网页最大单帧/间隔: ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"} / ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
+        `网页解码提交/绘制/队列峰值: ${st.videoFramesSubmitted ?? "—"} / ${st.videoFramesRendered ?? "—"} / ${st.maxDecodeQueue ?? "—"}`,
+        `${t("diag_received_chunks")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.receivedVideoChunks}`,
+        `${t("diag_decode_errors")}: ${st.decodeErrors}`
     ].join("\n");
 }
 
-function renderSessionMoreMenu(page = "") {
+function renderSessionMoreMenu(activePage = "") {
     const menu = $("session-more-menu"), session = state.session;
-    menu.dataset.page = page;
+    menu.dataset.page = activePage;
     menu.replaceChildren();
     if (!session) return;
-    const button = (label, action, cls = "session-menu-action") => {
-        const item = document.createElement("button"); item.type = "button"; item.className = cls;
-        item.textContent = label; item.onclick = action; menu.appendChild(item);
-    };
-    const apply = (key, value) => {
-        state.settings[key] = value; saveSettings(); syncSettingsToControls();
-        session.updateVideoParams({ resolution: state.settings.resolution, fps: state.settings.fps, bitrateKbps: state.settings.bitrateKbps });
-        renderSessionMoreMenu(page);
-    };
-    if (page) {
-        const title = page === "quality" ? t("dialog_quality_title") : page === "display" ? t("aria_switch_display") : page === "diagnostics" ? "视频诊断" : t("set_br_title");
-        button(`‹  ${title}`, () => renderSessionMoreMenu(), "session-menu-back");
-        if (page === "diagnostics") {
-            const area = document.createElement("textarea"); area.id = "session-diagnostics-text"; area.className = "session-diagnostics-text"; area.readOnly = true; menu.appendChild(area);
-            button("复制诊断信息", async () => { try { await navigator.clipboard.writeText(area.value); } catch { area.focus(); area.select(); } });
-            updateVideoDiagnostics(session);
-        } else if (page === "display") {
-            const displays = Array.isArray(session.hostStatus?.displays) ? session.hostStatus.displays : [];
-            if (!displays.length) {
-                const hint = document.createElement("div"); hint.className = "session-menu-hint"; hint.textContent = t("aria_switch_display"); menu.appendChild(hint);
-            }
-            for (const display of displays) button(`${Number(session.hostStatus.activeDisplayIndex) === Number(display.index) ? "✓ " : "　"}${t("display_item", { n: Number(display.index) + 1 })}`, () => { session.switchDisplay(Number(display.index)); renderSessionMoreMenu(page); }, "session-menu-option");
-        } else if (page === "quality") {
-            for (const value of Object.keys(VIDEO_RESOLUTIONS)) button(`${state.settings.resolution === value ? "✓ " : "　"}${value}`, () => apply("resolution", value), "session-menu-option");
-            for (const value of VIDEO_FPS_OPTIONS.filter(v => state.caps.allowHighFps || v <= 60)) button(`${state.settings.fps === value ? "✓ " : "　"}${value} FPS`, () => apply("fps", value), "session-menu-option");
-        } else {
-            for (const value of [4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000]) button(`${state.settings.bitrateKbps === value ? "✓ " : "　"}${value / 1000} Mbps`, () => apply("bitrateKbps", value), "session-menu-option");
+    const section = (label, key) => {
+        const body = document.createElement("div"); body.className = `session-menu-page session-menu-${key}`;
+        if (!activePage) {
+            const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-action session-menu-forward";
+            button.textContent = label; button.onclick = () => renderSessionMoreMenu(key); menu.append(button);
+        } else if (activePage === key) {
+            const back = document.createElement("button"); back.type = "button"; back.className = "session-menu-back";
+            back.textContent = `‹  ${label}`; back.onclick = () => renderSessionMoreMenu(); menu.append(back, body);
         }
-        return;
+        return body;
+    };
+    const option = (sectionElement, label, value, current, onSelect) => {
+        const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-option";
+        button.textContent = `${String(value) === String(current) ? "✓ " : "　"}${label}`;
+        button.onclick = () => { onSelect(value); renderSessionMoreMenu(activePage); };
+        sectionElement.append(button);
+    };
+    const applyVideo = (key, value) => {
+        state.settings[key] = value; saveSettings(); syncSettingsToControls();
+        session.updateVideoParams({ resolution:state.settings.resolution, fps:state.settings.fps, bitrateKbps:state.settings.bitrateKbps });
+    };
+    const display = section(t("aria_switch_display"), "display");
+    const displays = Array.isArray(session.hostStatus?.displays) ? session.hostStatus.displays : [];
+    if (!displays.length) {
+        const hint = document.createElement("div"); hint.className = "session-menu-hint"; hint.textContent = t("session_displays_unavailable"); display.append(hint);
     }
-    button(t("aria_switch_display"), () => renderSessionMoreMenu("display"), "session-menu-action session-menu-forward");
-    button(t("dialog_quality_title"), () => renderSessionMoreMenu("quality"), "session-menu-action session-menu-forward");
-    button(t("set_br_title"), () => renderSessionMoreMenu("bitrate"), "session-menu-action session-menu-forward");
-    button("视频诊断", () => renderSessionMoreMenu("diagnostics"), "session-menu-action session-menu-forward");
-    for (const [label, action] of [[t("action_taskmgr"), () => session.sendSystemAction(2)], [t("action_cad"), () => session.sendSystemAction(1)], [t("action_refresh_frame"), () => session.requestKeyframe()], [t("tb_clipboard"), () => openClipboardDialog()]]) {
-        button(label, () => { menu.classList.add("hidden"); action(); });
+    for (const d of displays) option(display, t("display_item", { n:Number(d.index)+1 }), d.index, session.hostStatus.activeDisplayIndex, value => session.switchDisplay(Number(value)));
+    const quality = section(t("dialog_quality_title"), "quality");
+    for (const [value,label] of [["native",t("opt_res_native")],["1080p","1080p"],["720p","720p"]]) option(quality, label, value, state.settings.resolution, v => applyVideo("resolution", v));
+    for (const [value, label] of [[ -1, t("opt_fps_follow") ], ...VIDEO_FPS_OPTIONS.filter(v => state.caps.allowHighFps || v <= 60).map(v => [v, `${v} FPS`])]) option(quality, label, value, state.settings.fps, v => applyVideo("fps", Number(v)));
+    const bitrate = section(t("set_br_title"), "bitrate");
+    for (const mbps of [4,6,8,12,16,24,32,48,64]) option(bitrate, `${mbps} Mbps`, mbps * 1000, state.settings.bitrateKbps, v => applyVideo("bitrateKbps", Number(v)));
+    const diagnostics = section(t("diag_title"), "diagnostics");
+    if (activePage === "diagnostics") {
+        const area = document.createElement("textarea"); area.id = "session-diagnostics-text"; area.className = "session-diagnostics-text"; area.readOnly = true; area.value = t("stats_preparing");
+        const note = document.createElement("div"); note.className = "session-menu-hint"; note.textContent = t("diag_note");
+        const copy = document.createElement("button"); copy.type = "button"; copy.className = "session-menu-action"; copy.textContent = t("diag_copy");
+        copy.onclick = async () => { try { await navigator.clipboard.writeText(area.value); showToast(t("diag_copied")); } catch { area.focus(); area.select(); } };
+        diagnostics.append(area, note, copy);
+        updateVideoDiagnostics(session);
     }
+    const action = (label, fn, disabled = false) => {
+        if (activePage) return;
+        const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-action"; button.textContent = label; button.disabled = disabled;
+        button.onclick = () => { closeSessionMoreMenu(); fn(); }; menu.append(button);
+    };
+    action(t("action_taskmgr"), () => session.sendSystemAction(2), session.viewOnly);
+    action(t("action_cad"), () => session.sendSystemAction(1), session.viewOnly);
+    action(t("action_refresh_frame"), () => session.requestKeyframe());
+    action(t("tb_clipboard"), () => openClipboardDialog(), session.viewOnly || !state.settings.clipboardEnabled);
 }
 
 function openSessionActionsDialog() {
@@ -2893,7 +2941,7 @@ function openQuickQualityDialog() {
         return { row, sel };
     };
 
-    const resOpts = Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value]);
+    const resOpts = Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value === "native" ? t("opt_res_native") : value]);
     const resCtl = makeSelect(t("set_res_title"), resOpts, state.settings.resolution);
     const fpsOpts = VIDEO_FPS_OPTIONS.filter((fps) => fps <= 60 || state.caps?.allowHighFps)
         .map((fps) => [String(fps), t(`opt_fps_${fps}`)]);
@@ -3119,14 +3167,6 @@ function bindGlobalUi() {
         state.settings.audioEnabled = e.target.checked;
         saveSettings();
     };
-    $("set-relative-mouse").onchange = (e) => {
-        state.settings.relativeMouse = e.target.checked;
-        saveSettings();
-    };
-    $("set-keyboard-lock").onchange = (e) => {
-        state.settings.keyboardLock = e.target.checked;
-        saveSettings();
-    };
     $("set-gamepad").onchange = (e) => {
         state.settings.gamepadEnabled = e.target.checked;
         saveSettings();
@@ -3185,19 +3225,6 @@ function bindGlobalUi() {
     };
     $("tb-display-select").onchange = (e) => {
         state.session?.switchDisplay(Number(e.target.value));
-    };
-    $("tb-btn-mouse").onclick = () => {
-        if (!state.session) return;
-        const next = !state.session.mouseRelative;
-        state.session.setRelativeMouse(next);
-        $("tb-btn-mouse").classList.toggle("active", next);
-    };
-    $("tb-btn-kblock").onclick = async () => {
-        if (!state.session) return;
-        const next = !state.session.keyboardLocked;
-        const ok = await state.session.setKeyboardLock(next);
-        $("tb-btn-kblock").classList.toggle("active", ok);
-        if (next && !ok) showToast(t("toast_fullscreen_for_kblock"));
     };
     $("tb-btn-audio").onclick = () => {
         if (!state.session) return;
@@ -3377,10 +3404,6 @@ function bindGlobalUi() {
                 state.session?.setInputCapture(false);
                 await el.requestFullscreen();
                 state.session?.setInputCapture(true);
-                if (state.session && state.settings.keyboardLock && state.caps?.hasKeyboardLock) {
-                    const ok = await state.session.setKeyboardLock(true);
-                    $("tb-btn-kblock").classList.toggle("active", ok);
-                }
             }
         } catch {}
     };

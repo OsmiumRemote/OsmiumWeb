@@ -344,10 +344,11 @@
                     <div class="setting-row-desc" data-i18n="set_res_desc">选择远控画面的目标清晰度</div>
                   </div>
                   <select id="set-resolution" class="win-select">
+                    <option value="native" data-i18n="opt_res_native">跟随被控端</option>
                     <option value="8K">8K</option>
                     <option value="4K">4K</option>
                     <option value="1440p">1440p</option>
-                    <option value="1080p" selected>1080p</option>
+                    <option value="1080p">1080p</option>
                     <option value="720p">720p</option>
                   </select>
                 </div>
@@ -359,9 +360,14 @@
                     <div class="setting-row-desc" data-i18n="set_fps_desc">更高帧率带来更顺滑的画面体验</div>
                   </div>
                   <select id="set-fps" class="win-select">
+                    <option value="-1" data-i18n="opt_fps_follow">跟随被控端刷新率</option>
                     <option value="30" data-i18n="opt_fps_30">30帧</option>
                     <option value="60" data-i18n="opt_fps_60">60帧</option>
+                    <option value="90" data-chrome-only="1">90 FPS</option>
                     <option value="120" data-chrome-only="1" data-i18n="opt_fps_120">120帧</option>
+                    <option value="144" data-chrome-only="1">144 FPS</option>
+                    <option value="165" data-chrome-only="1">165 FPS</option>
+                    <option value="180" data-chrome-only="1">180 FPS</option>
                     <option value="240" data-chrome-only="1" data-i18n="opt_fps_240">240帧</option>
                     <option value="360" data-chrome-only="1" data-i18n="opt_fps_360">360帧</option>
                     <option value="460" data-chrome-only="1" data-i18n="opt_fps_460">460帧</option>
@@ -410,34 +416,6 @@
                   </div>
                   <label class="win-toggle">
                     <input id="set-audio" type="checkbox" checked>
-                    <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
-                  </label>
-                </div>
-                <div id="row-pointer-lock-divider" class="win-divider"></div>
-                <div id="row-pointer-lock" class="win-setting-row">
-                  <div class="setting-row-icon">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-7 7v6a7 7 0 0 0 14 0V9a7 7 0 0 0-7-7z"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-                  </div>
-                  <div class="setting-row-text">
-                    <div class="setting-row-title" data-i18n="set_mouse_title">默认启用锁定鼠标</div>
-                    <div class="setting-row-desc" data-i18n="set_mouse_desc">适用于游戏或3D场景中的相对视角移动</div>
-                  </div>
-                  <label class="win-toggle">
-                    <input id="set-relative-mouse" type="checkbox">
-                    <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
-                  </label>
-                </div>
-                <div id="row-keyboard-lock-divider" class="win-divider"></div>
-                <div id="row-keyboard-lock" class="win-setting-row">
-                  <div class="setting-row-icon">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
-                  </div>
-                  <div class="setting-row-text">
-                    <div class="setting-row-title" data-i18n="set_kblock_title">全屏时捕获系统快捷键</div>
-                    <div class="setting-row-desc" data-i18n="set_kblock_desc">全屏状态下将Alt+Tab、Win等组合键直接发送至远程电脑</div>
-                  </div>
-                  <label class="win-toggle">
-                    <input id="set-keyboard-lock" type="checkbox" checked>
                     <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
                   </label>
                 </div>
@@ -546,14 +524,6 @@
       </div>
       <div class="toolbar-actions">
         <select id="tb-display-select" class="tb-select hidden" data-i18n-aria="aria_switch_display" aria-label="切换显示器"></select>
-        <button id="tb-btn-mouse" type="button" class="tb-btn" data-i18n-title="title_lock_mouse" title="切换锁定鼠标">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-7 7v6a7 7 0 0 0 14 0V9a7 7 0 0 0-7-7z"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-          <span data-i18n="tb_lock_mouse">锁定鼠标</span>
-        </button>
-        <button id="tb-btn-kblock" type="button" class="tb-btn hidden" data-i18n-title="title_capture_keys" title="捕获系统快捷键">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 16h10"/></svg>
-          <span data-i18n="tb_capture_keys">捕获快捷键</span>
-        </button>
         <button id="tb-btn-audio" type="button" class="tb-btn" data-i18n-title="title_toggle_audio" title="静音或恢复声音">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
           <span data-i18n="tb_audio">声音</span>
@@ -562,7 +532,10 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M11 13h.01M15 13h.01M8 16h8"/></svg>
           <span data-i18n="tb_keyboard">键盘</span>
         </button>
-        <button id="tb-btn-native-mouse" type="button" class="tb-btn" title="原生鼠标：锁定指针，按 F8 开关">原生鼠标</button>
+        <button id="tb-btn-native-mouse" type="button" class="tb-btn" title="原生鼠标：锁定指针，按 F8 开关">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 3l14 8-7 2-2 7L5 3z"/><path d="M13 14l5 5"/></svg>
+          <span>原生鼠标</span>
+        </button>
         <button id="tb-btn-clipboard" type="button" class="tb-btn" data-i18n-title="title_clipboard" title="剪贴板文本">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
           <span data-i18n="tb_clipboard">剪贴板</span>

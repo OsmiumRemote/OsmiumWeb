@@ -90,7 +90,6 @@ export async function detectBrowserCapabilities() {
     const hasStreaming = typeof fetch === "function" && typeof ReadableStream === "function" && typeof AbortSignal.any === "function";
     const hasVideoDecoder = typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
     const hasAudioDecoder = typeof AudioDecoder === "function" && typeof EncodedAudioChunk === "function" && typeof AudioWorkletNode === "function";
-    const hasKeyboardLock = Boolean(isChromeDesktop && navigator.keyboard && typeof navigator.keyboard.lock === "function");
     const hasPointerLock = typeof document.documentElement.requestPointerLock === "function";
     const hasGamepad = Boolean(isChromeDesktop && typeof navigator.getGamepads === "function");
     const hasClipboard = Boolean(navigator.clipboard && typeof navigator.clipboard.readText === "function");
@@ -144,7 +143,6 @@ export async function detectBrowserCapabilities() {
         canConnect: hasStreaming && supportedCodecs.length > 0,
         supportedCodecs,
         canAudioDecode,
-        hasKeyboardLock,
         hasPointerLock: hasPointerLock && !isMobile,
         hasGamepad,
         hasClipboard,
@@ -474,7 +472,6 @@ export class OsmiumRemoteSession {
         this.inputCaptured = false;
         this.nativeRawPointerSeen = false;
         this.remoteCursorCss = "default";
-        this.keyboardLocked = false;
         this.heldKeys = new Set();
         this.heldButtons = new Set();
         this.touchLongPressTimer = null;
@@ -1877,22 +1874,6 @@ export class OsmiumRemoteSession {
         this._emit("inputCapture", next);
     }
 
-    async setKeyboardLock(enabled) {
-        if (!this.caps.hasKeyboardLock) return false;
-        this.keyboardLocked = Boolean(enabled);
-        try {
-            if (this.keyboardLocked) {
-                await navigator.keyboard.lock();
-                return true;
-            }
-            navigator.keyboard.unlock();
-            return false;
-        } catch {
-            this.keyboardLocked = false;
-            return false;
-        }
-    }
-
     switchDisplay(displayIndex) {
         this._sendAppPacket(buildControlSwitchDisplay(displayIndex));
         this.waitingKeyframe = true;
@@ -2068,6 +2049,7 @@ export class OsmiumRemoteSession {
                 width: this.videoWidth,
                 height: this.videoHeight,
                 rttMs: this.rttMs,
+                codec: this.activeCodecId === VIDEO_CODEC.HEVC ? "HEVC" : this.activeCodecId === VIDEO_CODEC.AV1 ? "AV1" : this.activeCodecId === VIDEO_CODEC.H264 ? "H.264" : "—",
                 requestedKbps: this._videoBitrateKbps(),
                 targetKbps: Number(this.settings.bitrateKbps) || VIDEO_BITRATE_MAX_KBPS,
                 frameGapEvents: this.directFrameLossEvents,
@@ -2075,6 +2057,15 @@ export class OsmiumRemoteSession {
                 missingFrames: this.directMissingFrames,
                 lateFrames: this.directLateFrames,
                 receivedVideoChunks: this.directVideoChunksReceived,
+                diagMissingChunks: this.diagMissingChunks,
+                diagIncompleteKeyframes: this.diagIncompleteKeyframes,
+                diagPeakFrames: this.diagPeakFrames,
+                diagLossKeyRequests: this.diagLossKeyRequests,
+                videoCompleteFrames: this.videoCompleteFrames,
+                videoKeyFrames: this.videoKeyFrames,
+                videoPayloadBytes: this.videoPayloadBytes,
+                maxVideoFrameBytes: this.maxVideoFrameBytes,
+                maxFrameArrivalGapMs: this.maxFrameArrivalGapMs,
                 rtpVideoBytes: this.standardVideoTrack ? this.rtpVideoBytes : null,
                 rtpPacketsLost: this.standardVideoTrack ? this.rtpVideoPacketsLost : null,
                 rtpJitter: this.standardVideoTrack ? this.rtpVideoJitter : null
@@ -2494,9 +2485,6 @@ export class OsmiumRemoteSession {
 
         if (document.pointerLockElement === this.canvas) {
             try { document.exitPointerLock(); } catch {}
-        }
-        if (this.keyboardLocked && navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
-            try { navigator.keyboard.unlock(); } catch {}
         }
 
         if (notifyPeer && this.sessionId) {
