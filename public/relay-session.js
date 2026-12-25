@@ -1,10 +1,13 @@
 import { VIDEO_BITRATE_MAX_KBPS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normalizeVideoResolution, resolveVideoFps } from "../src/web-config.js";
 import { t } from "./i18n.js";
+import { directIceServers } from "./direct-ice.js";
 import {
     APP_PKT,
+    cursorCssForShapePacket,
     AUDIO_FLAG,
     VIDEO_CODEC,
     DOM_CODE_TO_VK,
+    buildControlNativeMouseCursor,
     OsmiumWireCipher,
     OsmiumAuxClipboard,
     bytesToHex,
@@ -47,6 +50,7 @@ const RELAY_QUEUE_TIMEOUT_MS = 145000;
 const PATH_PROBE_TIMEOUT_MS = 3500;
 const OPUS_CONFIG = { codec: "opus", sampleRate: 48000, numberOfChannels: 2 };
 const relayCaps = ["community-relay-v2", "community-relay-queue", "community-relay-quality-v1", "audio-sep-v2"];
+const DIRECT_REORDER_MIN_MS = 120, DIRECT_REORDER_MAX_MS = 240, DIRECT_MAX_BUFFERED_FRAMES = 32;
 if (typeof WebSocket === "function") relayCaps.push("community-relay-wss-v1");
 const WORKLET_SCRIPT_URL = (typeof document !== "undefined" && document.currentScript && document.currentScript.src)
     ? new URL(document.currentScript.src).pathname
@@ -121,7 +125,6 @@ export async function detectBrowserCapabilities() {
     const hasStreaming = typeof fetch === "function" && typeof ReadableStream === "function" && typeof AbortSignal.any === "function";
     const hasVideoDecoder = typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
     const hasAudioDecoder = typeof AudioDecoder === "function" && typeof EncodedAudioChunk === "function" && typeof AudioWorkletNode === "function";
-    const hasKeyboardLock = Boolean(isChromeDesktop && navigator.keyboard && typeof navigator.keyboard.lock === "function");
     const hasPointerLock = typeof document.documentElement.requestPointerLock === "function";
     const hasGamepad = Boolean(isChromeDesktop && typeof navigator.getGamepads === "function");
     const hasClipboard = Boolean(navigator.clipboard && typeof navigator.clipboard.readText === "function");
@@ -175,7 +178,6 @@ export async function detectBrowserCapabilities() {
         canConnect: hasStreaming && supportedCodecs.length > 0,
         supportedCodecs,
         canAudioDecode,
-        hasKeyboardLock,
         hasPointerLock: hasPointerLock && !isMobile,
         hasGamepad,
         hasClipboard,
@@ -394,9 +396,10 @@ export class SignalingHubClient {
 }
 
 export class OsmiumRemoteSession {
-    constructor({ signaling, canvas, caps, settings, callbacks }) {
+    constructor({ signaling, canvas, video = null, caps, settings, callbacks }) {
         this.signaling = signaling;
         this.canvas = canvas;
+        this.video = video;
         this.ctx2d = canvas.getContext("2d", { alpha: false, desynchronized: true });
         this.caps = caps;
         this.settings = settings;
@@ -415,10 +418,40 @@ export class OsmiumRemoteSession {
         this.cipher = null;
         this.audioCipher = null;
         this.relayRoutes = { video: null, audio: null };
+        this.relayReceiveTail = Promise.resolve();
+        this.directAttempt = false;
+        this.directFamily = "p2p";
+        this.mediaTrackSupported = true;
+        this.pendingIce = [];
+        this.remoteDescApplied = false;
+        this.directReorderTimer = null;
+        this.directFrameLossTimes = [];
+        this.directLastIdrRequestAt = 0;
+        this.directFrameLossEvents = 0;
+        this.directIncompleteFrames = 0;
+        this.diagMissingChunks = 0;
+        this.diagIncompleteKeyframes = 0;
+        this.diagPeakFrames = 0;
+        this.diagLossKeyRequests = 0;
+        this.directMissingFrames = 0;
+        this.directLateFrames = 0;
+        this.directExpiredFrameIds = new Set();
+        this.videoCompleteFrames = 0;
+        this.videoKeyFrames = 0;
+        this.videoPayloadBytes = 0;
+        this.maxVideoFrameBytes = 0;
+        this.lastCompleteFrameAtMs = 0;
+        this.maxFrameArrivalGapMs = 0;
+        this.directVideoChunksReceived = 0;
+        this.rtpVideoBytes = null;
+        this.rtpVideoFramesDecoded = null;
         this.relayFailures = new Map();
         this.videoQuotaKbps = VIDEO_BITRATE_MAX_KBPS;
         this.relayQueueWaiting = false;
         this.auxClipboard = null;
+        this.lastClipboardText = null;
+        this.clipboardReadPending = false;
+        this.clipboardEventsStarted = false;
         this.relayRequested = false;
 
         this.videoDecoder = null;
@@ -435,6 +468,8 @@ export class OsmiumRemoteSession {
 
         this.audioCtx = null;
         this.audioWorklet = null;
+        this.audioGain = null;
+        this.audioVolume = Number.isFinite(Number(settings.audioVolume)) ? Math.max(0, Math.min(1, Number(settings.audioVolume))) : 1;
         this.audioDecoder = null;
         this.audioPipelineStarting = false;
         this.audioMuted = !settings.audioEnabled;
@@ -468,7 +503,10 @@ export class OsmiumRemoteSession {
         this.audioPlaybackRate = 1.0;
 
         this.mouseRelative = false;
-        this.keyboardLocked = false;
+        this.nativeMouseRequested = false;
+        this.inputCaptured = false;
+        this.nativeRawPointerSeen = false;
+        this.remoteCursorCss = "default";
         this.heldKeys = new Set();
         this.heldButtons = new Set();
         this.touchLongPressTimer = null;
@@ -488,13 +526,20 @@ export class OsmiumRemoteSession {
         this._boundEvents = [];
     }
 
-    async start({ targetDeviceId, accessCode, sameAccount, viewOnly, hostName }) {
+    async start({ targetDeviceId, accessCode, sameAccount, viewOnly, hostName, relayOnly = false }) {
         this.hostStatus = null;
         this.targetDeviceId = String(targetDeviceId || "").replace(/\D/g, "");
         this.accessCode = String(accessCode || "");
         this.sameAccount = Boolean(sameAccount);
         this.viewOnly = Boolean(viewOnly);
         this.hostName = hostName || this.targetDeviceId;
+        const requestedMode = relayOnly ? "relay" : this.settings.connectionMode;
+        this.connectionMode = ["auto", "punch", "direct", "relay"].includes(requestedMode) ? requestedMode : "auto";
+        this.directAttempt = this.connectionMode !== "relay" && typeof RTCPeerConnection === "function";
+        if (!this.directAttempt && (this.connectionMode === "direct" || this.connectionMode === "punch")) {
+            this._fail(t("rtc_err_no_channel"));
+            return;
+        }
         this.sessionToken = randomBytes(16);
         this.sessionId = bytesToHex(this.sessionToken);
         try {
@@ -519,7 +564,8 @@ export class OsmiumRemoteSession {
             enableEncryption: true,
             sameAccountConnect: this.sameAccount,
             viewOnly: this.viewOnly,
-            relayOnly: true,
+            relayOnly: !this.directAttempt,
+            webrtc: this.directAttempt,
             ltoken: this.signaling.ltoken
         });
         if (!ok) {
@@ -533,6 +579,7 @@ export class OsmiumRemoteSession {
 
         switch (msg.type) {
             case "connect_challenge": {
+                if (this.directAttempt && (msg.webrtcSupported !== true || msg.relayOnly === true)) { this._fallbackToRelay(); return; }
                 this.hostName = msg.hostName || this.hostName;
                 this._emit("hostName", this.hostName);
                 this._emit("stage", t("stage_verifying_creds"));
@@ -582,7 +629,28 @@ export class OsmiumRemoteSession {
                 break;
             }
             case "connect_auth_verified": {
-                this._emit("stage", t("stage_establishing_relay"));
+                if (this.directAttempt) {
+                    if (msg.webrtc !== true) { this._fallbackToRelay(); return; }
+                    this._armConnectTimeout(this.connectionMode === "auto" ? 6000 : 15000);
+                    try { await this._startPeerConnection(msg.stunHost, msg.stunPort); }
+                    catch { this._fallbackToRelay(); }
+                } else this._emit("stage", t("stage_establishing_relay"));
+                break;
+            }
+            case "webrtc_answer": {
+                if (!this.pc || !msg.sdp) break;
+                try {
+                    await this.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+                    this.remoteDescApplied = true;
+                    for (const candidate of this.pendingIce.splice(0)) await this.pc.addIceCandidate(candidate);
+                } catch { this._fallbackToRelay(); }
+                break;
+            }
+            case "webrtc_ice": {
+                if (!this.directAttempt || !msg.candidate) break;
+                if (this.connectionMode === "direct" && !/ typ host(?: |$)/.test(String(msg.candidate))) break;
+                const candidate = { candidate: msg.candidate, sdpMid: msg.sdpMid || "0", sdpMLineIndex: Number.isInteger(msg.sdpMLineIndex) ? msg.sdpMLineIndex : 0 };
+                try { if (this.pc && this.remoteDescApplied) await this.pc.addIceCandidate(candidate); else this.pendingIce.push(candidate); } catch {}
                 break;
             }
             case "bridge_ready": {
@@ -662,6 +730,7 @@ export class OsmiumRemoteSession {
                 break;
             }
             case "connect_reject": {
+                if (this.directAttempt && ["2001", "FORBIDDEN", "TRANSPORT_ERROR"].includes(String(msg.code))) { this._fallbackToRelay(); return; }
                 if (Number(msg.code) === 100 && msg.challenge && msg.challenge.captcha_url) {
                     this._emit("captchaRequired", msg.challenge);
                     this.close(false, false);
@@ -671,6 +740,7 @@ export class OsmiumRemoteSession {
                 break;
             }
             case "session_end": {
+                if (this.directAttempt && !this.established) { this._fallbackToRelay(); return; }
                 this._emit("ended", t("rtc_end_peer_disconnected"));
                 this.close(false, false);
                 break;
@@ -705,7 +775,66 @@ export class OsmiumRemoteSession {
 
     _armConnectTimeout(ms) {
         clearTimeout(this.connectTimer);
-        this.connectTimer = setTimeout(() => this._fail(t("rtc_err_timeout")), ms);
+        this.connectTimer = setTimeout(() => this.directAttempt ? this._fallbackToRelay() : this._fail(t("rtc_err_timeout")), ms);
+    }
+
+    _fallbackToRelay() {
+        if (this.disposed || !this.directAttempt) return;
+        if (this.connectionMode !== "auto") { this._fail(t("rtc_err_timeout")); return; }
+        this.close(true, true);
+        this._emit("fallback");
+    }
+
+    async _startPeerConnection(stunHost, stunPort) {
+        const pc = new RTCPeerConnection({ iceServers: directIceServers(this.connectionMode, stunHost, stunPort) });
+        this.pc = pc;
+        if (this.mediaTrackSupported) {
+            try { pc.addTransceiver("video", { direction: "recvonly" }); } catch {}
+        }
+        pc.ontrack = ({ track, streams }) => this._attachStandardVideoTrack(track, streams);
+        pc.onicecandidate = ({ candidate }) => {
+            if (!this.disposed && candidate?.candidate && (this.connectionMode !== "direct" || / typ host(?: |$)/.test(candidate.candidate))) {
+                this.signaling.send({ type: "webrtc_ice", sessionId: this.sessionId, candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex });
+            }
+        };
+        pc.onconnectionstatechange = () => {
+            if (!this.disposed && pc.connectionState === "connected") void this._updateDirectFamily();
+            if (!this.disposed && (pc.connectionState === "failed" || pc.connectionState === "closed")) this._fallbackToRelay();
+        };
+        this.ctrlDc = pc.createDataChannel("ctrl", { ordered: true });
+        this.mediaDc = pc.createDataChannel("media", { ordered: false, maxRetransmits: 1 });
+        this.audioDc = pc.createDataChannel("audio", { ordered: false, maxRetransmits: 0 });
+        for (const dc of [this.ctrlDc, this.mediaDc, this.audioDc]) {
+            dc.binaryType = "arraybuffer";
+            dc.onmessage = ({ data }) => {
+                if (!this.disposed && data instanceof ArrayBuffer) {
+                    if (dc === this.audioDc) this._handleIncomingAudioWire(new Uint8Array(data));
+                    else this._handleIncomingWire(new Uint8Array(data));
+                }
+            };
+        }
+        this.ctrlDc.onopen = () => { if (!this.disposed) this._startMediaAuth(); };
+        this.ctrlDc.onclose = () => { if (!this.disposed) this._fallbackToRelay(); };
+        this.audioDc.onopen = () => { if (!this.disposed) this._sendAudioPacket(buildAudioControl(this.audioMuted)); };
+        const offer = await pc.createOffer();
+        if (this.disposed || this.pc !== pc) return;
+        await pc.setLocalDescription(offer);
+        if (this.disposed || this.pc !== pc) return;
+        if (!this.signaling.send({ type: "webrtc_offer", sessionId: this.sessionId, sdp: offer.sdp })) throw new Error("signaling unavailable");
+    }
+
+    async _updateDirectFamily() {
+        try {
+            const report = await this.pc.getStats();
+            for (const entry of report.values()) {
+                if (entry.type !== "candidate-pair" || entry.state !== "succeeded" || !(entry.selected || entry.nominated)) continue;
+                const local = report.get(entry.localCandidateId), remote = report.get(entry.remoteCandidateId);
+                if (local?.candidateType === "relay" || remote?.candidateType === "relay") { this.directFamily = "p2p"; return; }
+                const ip = remote?.address || remote?.ip || local?.address || local?.ip || "";
+                this.directFamily = ip.includes(":") ? "ipv6" : /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? "ipv4" : "p2p";
+                return;
+            }
+        } catch {}
     }
 
     _requestRelay(channel) {
@@ -861,7 +990,7 @@ export class OsmiumRemoteSession {
         this._emit("stage", t("stage_verifying_key"));
         this.auxClipboard = new OsmiumAuxClipboard(
             (auxPayload) => this._sendAppPacket(buildAuxPacket(auxPayload)),
-            (text) => this._emit("clipboardText", text)
+            (text) => { this.lastClipboardText = text; this._emit("clipboardText", text); }
         );
         const { width, height } = this._getDesiredResolution();
         const fps = this._getDesiredFps();
@@ -903,17 +1032,33 @@ export class OsmiumRemoteSession {
     _resolveCodecPreference() {
         const pref = Number(this.settings.codec || 1);
         const supportedIds = new Set(this.caps.supportedCodecs.map((c) => c.id));
+        if (this.directAttempt && this.mediaTrackSupported && supportedIds.has(VIDEO_CODEC.H264)) return VIDEO_CODEC.H264;
         if (supportedIds.has(pref)) return pref;
         if (supportedIds.has(VIDEO_CODEC.H264)) return VIDEO_CODEC.H264;
         return this.caps.supportedCodecs[0]?.id || VIDEO_CODEC.H264;
     }
 
-    _sendAppPacket(plainBytes) {
+    _sendAppPacket(plainBytes, reliable = true) {
+        if (this.directAttempt) {
+            const channel = !reliable && this.mediaDc?.readyState === "open" ? this.mediaDc : this.ctrlDc;
+            return this._sendDirectPacket(channel, this.cipher, plainBytes);
+        }
         return this._sendRelayPacket("video", this.cipher, plainBytes);
     }
 
     _sendAudioPacket(plainBytes) {
+        if (this.directAttempt) return this._sendDirectPacket(this.audioDc, this.audioCipher, plainBytes);
         return this._sendRelayPacket("audio", this.audioCipher, plainBytes);
+    }
+
+    async _sendDirectPacket(channel, cipher, plainBytes) {
+        if (this.disposed || !cipher || !channel || channel.readyState !== "open") return false;
+        try {
+            const wire = await cipher.encodePacket(plainBytes);
+            if (this.disposed || channel.readyState !== "open") return false;
+            channel.send(wire);
+            return true;
+        } catch { return false; }
     }
 
     async _sendRelayPacket(channel, cipher, plainBytes) {
@@ -953,17 +1098,42 @@ export class OsmiumRemoteSession {
     async _handleIncomingWire(wireBytes, route) {
         if (!this.cipher || this.disposed) return;
         this.rxBytesWindow += wireBytes.byteLength;
-        const plain = await this.cipher.decodePacket(wireBytes);
-        if (!plain || plain.length < 4 || this.relayRoutes.video !== route) return;
-        const header = new DataView(wireBytes.buffer, wireBytes.byteOffset, wireBytes.byteLength);
-        const sequence = (BigInt(header.getUint16(6, true)) << 32n) | BigInt(header.getUint32(8, true));
-        if (sequence > route.lastSequence) {
-            if (route.lowestSequence === null || sequence < route.lowestSequence) route.lowestSequence = sequence;
-            if (sequence > route.highestSequence) route.highestSequence = sequence;
-            route.received++;
+        const decoded = Promise.resolve(this.cipher.decodePacket(wireBytes)).catch(() => null);
+        if (!this.directAttempt && this.relayRoutes.video !== route) return;
+        if (route) {
+            if (wireBytes.byteLength < 12) return;
+            const header = new DataView(wireBytes.buffer, wireBytes.byteOffset, wireBytes.byteLength);
+            const sequence = (BigInt(header.getUint16(6, true)) << 32n) | BigInt(header.getUint32(8, true));
+            if (sequence > route.lastSequence) {
+                if (route.lowestSequence === null || sequence < route.lowestSequence) route.lowestSequence = sequence;
+                if (sequence > route.highestSequence) route.highestSequence = sequence;
+                route.received++;
+            }
         }
+        if (this.directAttempt) {
+            this._processIncomingPlain(await decoded, null);
+            return;
+        }
+        const ordered = this.relayReceiveTail.then(async () => {
+            const plain = await decoded;
+            if (!this.disposed && this.relayRoutes.video === route) this._processIncomingPlain(plain, route);
+        });
+        this.relayReceiveTail = ordered.catch(() => {});
+        await ordered;
+    }
+
+    _processIncomingPlain(plain, route = null) {
+        if (this.disposed || !plain || plain.length < 4) return;
         const pktType = plain[0];
 
+        if (pktType === APP_PKT.HOST_CURSOR_SHAPE) {
+            const cursor = cursorCssForShapePacket(plain);
+            if (cursor !== null) {
+                this.remoteCursorCss = cursor;
+                if (!this.mouseRelative) this.canvas.style.cursor = cursor;
+            }
+            return;
+        }
         if (pktType === APP_PKT.VIDEO_CHUNK) {
             this._handleVideoChunk(plain);
             return;
@@ -975,7 +1145,7 @@ export class OsmiumRemoteSession {
                 const rtt = (nowUs - p.timestampUs) / 1000;
                 if (rtt >= 0 && rtt < 10000) {
                     this.rttMs = Math.max(1, Math.round(rtt));
-                    route.rttSample = this.rttMs;
+                    if (route) route.rttSample = this.rttMs;
                 }
                 if (p.hostTimeUs > 0) {
                     this._recordClockOffset(p.timestampUs, p.hostTimeUs, nowUs);
@@ -997,6 +1167,7 @@ export class OsmiumRemoteSession {
             this._startLoopsAndInput();
             if (this.auxClipboard && this.settings.clipboardEnabled && !this.viewOnly) {
                 this.auxClipboard.sendFeatureConfig(true);
+                this._startClipboardEvents();
             }
             return;
         }
@@ -1023,7 +1194,18 @@ export class OsmiumRemoteSession {
     _handleVideoChunk(plain) {
         const chunk = parseVideoChunk(plain);
         if (!chunk || chunk.totalChunks === 0 || chunk.chunkIndex >= chunk.totalChunks) return;
-        if (chunk.frameId <= this.lastCompletedFrameId && this.lastCompletedFrameId - chunk.frameId < 10000) return;
+        if (this.standardVideoTrack && this.video) {
+            this.standardVideoTrack = false;
+            this.video.pause();
+            this.video.classList.add("hidden");
+            this.canvas.classList.remove("input-overlay");
+        }
+        if (this.directAttempt) this.directVideoChunksReceived++;
+        if (chunk.frameId <= this.lastCompletedFrameId && this.lastCompletedFrameId - chunk.frameId < 10000) {
+            if (this.directAttempt && this.directExpiredFrameIds.delete(chunk.frameId)) this.directLateFrames++;
+            return;
+        }
+        if (this.directAttempt) { this._handleDirectVideoChunk(chunk); return; }
 
         let entry = this.frameBuffers.get(chunk.frameId);
         if (!entry) {
@@ -1067,6 +1249,102 @@ export class OsmiumRemoteSession {
             }
             this.lastCompletedFrameId = chunk.frameId;
             this._decodeVideoFrame(entry, full);
+        }
+    }
+
+    _handleDirectVideoChunk(chunk) {
+        let entry = this.frameBuffers.get(chunk.frameId);
+        if (!entry) {
+            entry = { ...chunk, parts: new Array(chunk.totalChunks), receivedCount: 0, totalBytes: 0 };
+            this.frameBuffers.set(chunk.frameId, entry);
+            this.diagPeakFrames = Math.max(this.diagPeakFrames, this.frameBuffers.size);
+        }
+        if (entry.totalChunks !== chunk.totalChunks || chunk.chunkIndex >= entry.totalChunks) return;
+        if (!entry.parts[chunk.chunkIndex]) {
+            entry.parts[chunk.chunkIndex] = new Uint8Array(chunk.payload);
+            entry.receivedCount++;
+            entry.totalBytes += chunk.payload.byteLength;
+        }
+        this._drainDirectVideoFrames(this.frameBuffers.size > DIRECT_MAX_BUFFERED_FRAMES);
+    }
+
+    _drainDirectVideoFrames(expired = false) {
+        if (this.disposed) return;
+        while (this.frameBuffers.size && !this.disposed) {
+            const entries = [...this.frameBuffers.values()].sort((a, b) => a.frameId - b.frameId);
+            const first = entries[0];
+            const complete = first.receivedCount === first.totalChunks;
+            const gap = this.lastCompletedFrameId && first.frameId > this.lastCompletedFrameId + 1 && first.frameId - this.lastCompletedFrameId < 10000;
+            if (!complete || gap) {
+                if (!expired) {
+                    const wait = Math.max(DIRECT_REORDER_MIN_MS, Math.min(DIRECT_REORDER_MAX_MS, Math.round((this.rttMs || 0) * 2.5)));
+                    if (!this.directReorderTimer) this.directReorderTimer = setTimeout(() => { this.directReorderTimer = null; this._drainDirectVideoFrames(true); }, wait);
+                    return;
+                }
+                const next = entries.find(entry => entry.receivedCount === entry.totalChunks);
+                const expiredFrames = entries.filter(entry => (!next || entry.frameId < next.frameId) && entry.receivedCount < entry.totalChunks);
+                this.directIncompleteFrames += expiredFrames.length;
+                for (const entry of expiredFrames) { this.diagMissingChunks += entry.totalChunks - entry.receivedCount; if (entry.isKeyFrame) this.diagIncompleteKeyframes++; }
+                for (const entry of expiredFrames) this.directExpiredFrameIds.add(entry.frameId);
+                if (next && this.lastCompletedFrameId && next.frameId > this.lastCompletedFrameId + 1 && next.frameId - this.lastCompletedFrameId < 10000) {
+                    const observed = new Set(expiredFrames.map(entry => entry.frameId));
+                    for (let id = Math.max(this.lastCompletedFrameId + 1, next.frameId - 32); id < next.frameId; id++) {
+                        if (!observed.has(id)) { this.directMissingFrames++; this.directExpiredFrameIds.add(id); }
+                    }
+                }
+                while (this.directExpiredFrameIds.size > 128) this.directExpiredFrameIds.delete(this.directExpiredFrameIds.values().next().value);
+                for (const entry of entries) if (!next || entry.frameId < next.frameId) this.frameBuffers.delete(entry.frameId);
+                this._markDirectFrameLoss(!next?.isKeyFrame);
+                if (this.disposed) return;
+                if (!next) break;
+                const full = new Uint8Array(next.totalBytes);
+                let offset = 0;
+                for (const part of next.parts) { full.set(part, offset); offset += part.byteLength; }
+                this.frameBuffers.delete(next.frameId);
+                this.lastCompletedFrameId = next.frameId;
+                this._recordCompleteVideoFrame(next);
+                this._decodeVideoFrame(next, full);
+                expired = false;
+                continue;
+            }
+            const full = new Uint8Array(first.totalBytes);
+            let offset = 0;
+            for (const part of first.parts) { full.set(part, offset); offset += part.byteLength; }
+            this.frameBuffers.delete(first.frameId);
+            this.lastCompletedFrameId = first.frameId;
+            this._recordCompleteVideoFrame(first);
+            this._decodeVideoFrame(first, full);
+        }
+        if (!this.frameBuffers.size && this.directReorderTimer) { clearTimeout(this.directReorderTimer); this.directReorderTimer = null; }
+    }
+
+    _recordCompleteVideoFrame(frame) {
+        const now = performance.now();
+        if (this.lastCompleteFrameAtMs > 0) this.maxFrameArrivalGapMs = Math.max(this.maxFrameArrivalGapMs, now - this.lastCompleteFrameAtMs);
+        this.lastCompleteFrameAtMs = now;
+        this.videoCompleteFrames++;
+        if (frame.isKeyFrame) this.videoKeyFrames++;
+        this.videoPayloadBytes += frame.totalBytes;
+        this.maxVideoFrameBytes = Math.max(this.maxVideoFrameBytes, frame.totalBytes);
+    }
+
+    _markDirectFrameLoss(needsKeyframe) {
+        if (!this.directAttempt || this.disposed) return;
+        this.directFrameLossEvents++;
+        const now = performance.now();
+        this.directFrameLossTimes = this.directFrameLossTimes.filter(time => now - time < 30000);
+        this.directFrameLossTimes.push(now);
+        if (this.directFrameLossTimes.length >= 12) {
+            this._fallbackToRelay();
+            return;
+        }
+        if (needsKeyframe) {
+            this.diagLossKeyRequests++;
+            this.waitingKeyframe = true;
+            if (!this.directLastIdrRequestAt || now - this.directLastIdrRequestAt >= 500) {
+                this.directLastIdrRequestAt = now;
+                this.requestKeyframe();
+            } else this._scheduleIdrRequest();
         }
     }
 
@@ -1309,7 +1587,10 @@ export class OsmiumRemoteSession {
                     this.audioWorkletBufferedFrames = Number(ev.data.bufferedFrames) || 0;
                 }
             };
-            this.audioWorklet.connect(this.audioCtx.destination);
+            this.audioGain = this.audioCtx.createGain();
+            this.audioGain.gain.value = this.audioVolume;
+            this.audioWorklet.connect(this.audioGain);
+            this.audioGain.connect(this.audioCtx.destination);
             this.audioDecoder = new AudioDecoder({
                 output: (audioData) => {
                     try {
@@ -1363,6 +1644,8 @@ export class OsmiumRemoteSession {
             this.audioDecoder = null;
             this.audioWorklet?.disconnect();
             this.audioWorklet = null;
+            this.audioGain?.disconnect();
+            this.audioGain = null;
             this.audioCtx?.close().catch(() => {});
         } finally {
             this.audioPipelineStarting = false;
@@ -1566,8 +1849,35 @@ export class OsmiumRemoteSession {
         }
     }
 
+    setAudioVolume(volume) {
+        if (!Number.isFinite(Number(volume))) return;
+        this.audioVolume = Math.max(0, Math.min(1, Number(volume)));
+        if (this.audioGain) this.audioGain.gain.value = this.audioVolume;
+    }
+
+    _attachStandardVideoTrack(track, streams) {
+        if (this.disposed || track?.kind !== "video" || !this.video) return;
+        this.video.srcObject = streams?.[0] || new MediaStream([track]);
+        this.standardVideoTrack = true;
+        this.activeCodecId = VIDEO_CODEC.H264;
+        this.video.classList.remove("hidden");
+        this.canvas.classList.remove("hidden");
+        this.canvas.classList.add("input-overlay");
+        const syncVideoSize = () => {
+            const width = this.video.videoWidth, height = this.video.videoHeight;
+            if (width > 0 && height > 0) {
+                this.canvas.width = this.videoWidth = width;
+                this.canvas.height = this.videoHeight = height;
+            }
+        };
+        this.video.onloadedmetadata = syncVideoSize;
+        syncVideoSize();
+        this.video.play().catch(() => {});
+    }
+
     setRelativeMouse(enabled) {
         this.mouseRelative = Boolean(enabled && this.caps.hasPointerLock);
+        this.canvas.style.cursor = this.mouseRelative ? "none" : (this.remoteCursorCss || "default");
         if (!this.viewOnly) {
             this._sendAppPacket(buildControlMouseMode(this.mouseRelative ? 1 : 0, !this.mouseRelative));
         }
@@ -1578,20 +1888,32 @@ export class OsmiumRemoteSession {
         }
     }
 
-    async setKeyboardLock(enabled) {
-        if (!this.caps.hasKeyboardLock) return false;
-        this.keyboardLocked = Boolean(enabled);
-        try {
-            if (this.keyboardLocked) {
-                await navigator.keyboard.lock();
-                return true;
-            }
-            navigator.keyboard.unlock();
-            return false;
-        } catch {
-            this.keyboardLocked = false;
-            return false;
+    setNativeMouse(enabled) {
+        if (this.disposed || this.viewOnly) return false;
+        this.nativeMouseRequested = Boolean(enabled);
+        if (!enabled) {
+            this._sendAppPacket(buildControlNativeMouseCursor(false));
+            this.setRelativeMouse(false);
+            this._releaseAllHeldInputs();
+            this._emit("nativeMouse", false);
+            return true;
         }
+        this.mouseRelative = true;
+        try {
+            const locked = this.canvas.requestPointerLock?.({ unadjustedMovement: true });
+            Promise.resolve(locked).catch(() => this.canvas.requestPointerLock?.());
+        } catch { this.canvas.requestPointerLock?.(); }
+        return true;
+    }
+
+    setInputCapture(enabled) {
+        if (this.disposed || this.viewOnly) return;
+        const next = Boolean(enabled);
+        if (this.inputCaptured === next) return;
+        this.inputCaptured = next;
+        this.canvas.style.cursor = next ? (this.remoteCursorCss || "default") : "";
+        if (!next) this._releaseAllHeldInputs();
+        this._emit("inputCapture", next);
     }
 
     switchDisplay(displayIndex) {
@@ -1619,7 +1941,28 @@ export class OsmiumRemoteSession {
 
     sendClipboardText(text) {
         if (this.viewOnly || !this.auxClipboard) return false;
-        return this.auxClipboard.sendClipboardText(text);
+        const sent = this.auxClipboard.sendClipboardText(text);
+        if (sent) this.lastClipboardText = text;
+        return sent;
+    }
+
+    _startClipboardEvents() {
+        if (this.clipboardEventsStarted || !navigator.clipboard?.readText) return;
+        this.clipboardEventsStarted = true;
+        const sync = async () => {
+            if (this.disposed || this.viewOnly || !this.settings.clipboardEnabled ||
+                !document.hasFocus() || this.clipboardReadPending) return;
+            this.clipboardReadPending = true;
+            try {
+                const permission = await navigator.permissions?.query({ name: "clipboard-read" });
+                if (permission?.state !== "granted") return;
+                const text = await navigator.clipboard.readText();
+                if (text && text !== this.lastClipboardText && !this.disposed) this.sendClipboardText(text);
+            } catch {} finally { this.clipboardReadPending = false; }
+        };
+        this._addEvt(navigator.clipboard, "clipboardchange", sync);
+        this._addEvt(window, "focus", sync);
+        void sync();
     }
 
     sendUnicodeText(text) {
@@ -1638,13 +1981,39 @@ export class OsmiumRemoteSession {
         this._sendAppPacket(buildInputKey(vk, 0, false, Boolean(ext)));
     }
 
+    async sendKeyCombination(keys) {
+        if (this.disposed || this.viewOnly || !Array.isArray(keys) || keys.length < 1 || keys.length > 4) return false;
+        if (keys.length === 3 && keys.some(k => k.vk === 0xa2 || k.vk === 0xa3) &&
+            keys.some(k => k.vk === 0xa4 || k.vk === 0xa5) && keys.some(k => k.vk === 0x2e)) {
+            return Boolean(await this._sendAppPacket(buildControlSystemAction(1)));
+        }
+        const pressed = [];
+        try {
+            for (const key of keys) {
+                if (!key || !Number.isInteger(key.vk)) return false;
+                const previous = pressed.findIndex(p => p.vk === key.vk && Boolean(p.ext) === Boolean(key.ext));
+                if (previous !== -1) {
+                    const [old] = pressed.splice(previous, 1);
+                    if (!await this._sendAppPacket(buildInputKey(old.vk, 0, false, Boolean(old.ext)))) return false;
+                }
+                if (this.disposed) return false;
+                if (!await this._sendAppPacket(buildInputKey(key.vk, 0, true, Boolean(key.ext)))) return false;
+                pressed.push(key);
+            }
+            return true;
+        } finally {
+            for (const key of pressed.reverse()) await this._sendAppPacket(buildInputKey(key.vk, 0, false, Boolean(key.ext)));
+        }
+    }
+
     _startLoopsAndInput() {
+        this._sendAudioPacket(buildAudioControl(this.audioMuted));
         this.pingTimer = setInterval(() => {
             const route = this.relayRoutes.video;
-            if (this.disposed || !route?.ready) return;
-            const rtt = route.rttSample ?? 0;
-            route.rttSample = 0;
-            this._sendAppPacket(buildPing(Math.floor(performance.now() * 1000), rtt, route.lossPermille ?? 0));
+            if (this.disposed || (!this.directAttempt && !route?.ready)) return;
+            const rtt = route?.rttSample ?? this.rttMs ?? 0;
+            if (route) route.rttSample = 0;
+            this._sendAppPacket(buildPing(Math.floor(performance.now() * 1000), rtt, route?.lossPermille ?? 0));
         }, 350);
 
         this.audioPingTimer = setInterval(() => {
@@ -1663,8 +2032,12 @@ export class OsmiumRemoteSession {
             }
         }, 10);
 
-        this.statsTimer = setInterval(() => {
+        let statsAt = performance.now();
+        this.statsTimer = setInterval(async () => {
             if (this.disposed) return;
+            const now = performance.now();
+            const elapsedSeconds = Math.max(0.001, (now - statsAt) / 1000);
+            statsAt = now;
             const route = this.relayRoutes.video;
             if (route?.ready && performance.now() - route.lastLossReport >= 1900) {
                 route.lastLossReport = performance.now();
@@ -1688,18 +2061,56 @@ export class OsmiumRemoteSession {
                     route.lossPermille = 0;
                 }
             }
-            const fps = this.decodedFramesWindow;
-            const mbps = (this.rxBytesWindow * 8) / 1000000;
+            let fps = this.decodedFramesWindow / elapsedSeconds;
+            let mbps = (this.rxBytesWindow * 8) / (1000000 * elapsedSeconds);
+            if (this.standardVideoTrack && this.pc) {
+                try {
+                    const report = await this.pc.getStats();
+                    for (const stat of report.values()) {
+                        if (stat.type !== "inbound-rtp" || stat.kind !== "video" || !Number.isFinite(stat.bytesReceived)) continue;
+                        if (this.rtpVideoBytes !== null) mbps = Math.max(0, (stat.bytesReceived - this.rtpVideoBytes) * 8 / (1000000 * elapsedSeconds));
+                        this.rtpVideoBytes = stat.bytesReceived;
+                        if (Number.isFinite(stat.framesDecoded)) {
+                            if (this.rtpVideoFramesDecoded !== null) fps = Math.max(0, (stat.framesDecoded - this.rtpVideoFramesDecoded) / elapsedSeconds);
+                            this.rtpVideoFramesDecoded = stat.framesDecoded;
+                        }
+                        this.rtpVideoPacketsLost = Number.isFinite(stat.packetsLost) ? stat.packetsLost : 0;
+                        this.rtpVideoJitter = Number.isFinite(stat.jitter) ? stat.jitter : 0;
+                        break;
+                    }
+                } catch {}
+            }
             this.decodedFramesWindow = 0;
             this.rxBytesWindow = 0;
             this._emit("stats", {
                 signalProtocol: this.signaling.ws?.protocol,
                 relayProtocol: this.relayRoutes.video?.ws?.protocol,
+                connectionType: this.directAttempt ? this.directFamily : "relay",
                 fps,
                 mbps: Number(mbps.toFixed(1)),
                 width: this.videoWidth,
                 height: this.videoHeight,
-                rttMs: this.rttMs
+                rttMs: this.rttMs,
+                codec: this.activeCodecId === VIDEO_CODEC.HEVC ? "HEVC" : this.activeCodecId === VIDEO_CODEC.AV1 ? "AV1" : this.activeCodecId === VIDEO_CODEC.H264 ? "H.264" : "—",
+                requestedKbps: this._videoBitrateKbps(),
+                targetKbps: Number(this.settings.bitrateKbps) || VIDEO_BITRATE_MAX_KBPS,
+                frameGapEvents: this.directFrameLossEvents,
+                incompleteFrames: this.directIncompleteFrames,
+                missingFrames: this.directMissingFrames,
+                lateFrames: this.directLateFrames,
+                receivedVideoChunks: this.directVideoChunksReceived,
+                diagMissingChunks: this.diagMissingChunks,
+                diagIncompleteKeyframes: this.diagIncompleteKeyframes,
+                diagPeakFrames: this.diagPeakFrames,
+                diagLossKeyRequests: this.diagLossKeyRequests,
+                videoCompleteFrames: this.videoCompleteFrames,
+                videoKeyFrames: this.videoKeyFrames,
+                videoPayloadBytes: this.videoPayloadBytes,
+                maxVideoFrameBytes: this.maxVideoFrameBytes,
+                maxFrameArrivalGapMs: this.maxFrameArrivalGapMs,
+                rtpVideoBytes: this.standardVideoTrack ? this.rtpVideoBytes : null,
+                rtpPacketsLost: this.standardVideoTrack ? this.rtpVideoPacketsLost : null,
+                rtpJitter: this.standardVideoTrack ? this.rtpVideoJitter : null
             });
         }, 1000);
 
@@ -1753,14 +2164,19 @@ export class OsmiumRemoteSession {
         };
 
         this._addEvt(this.canvas, "contextmenu", (e) => e.preventDefault());
+        this._addEvt(this.canvas, "mouseenter", () => { if (!this.disposed && !this.viewOnly) this.setInputCapture(true); });
+        this._addEvt(this.canvas, "pointermove", e => {
+            if ((e.buttons & 2) !== 0 || this.heldButtons.has(3)) e.preventDefault();
+        }, { passive: false });
 
         this._addEvt(this.canvas, "mousemove", (e) => {
-            if (this.disposed || this.viewOnly) return;
+            if (this.disposed || this.viewOnly || !this.inputCaptured) return;
             if (document.pointerLockElement === this.canvas) {
+                if (this.nativeMouseRequested && this.nativeRawPointerSeen) return;
                 const dx = e.movementX || 0;
                 const dy = e.movementY || 0;
                 if (dx !== 0 || dy !== 0) {
-                    this._sendAppPacket(buildInputMouseMove(false, dx, dy));
+                    this._sendAppPacket(buildInputMouseMove(false, dx, dy), false);
                 }
                 return;
             }
@@ -1770,34 +2186,44 @@ export class OsmiumRemoteSession {
             }
         });
 
+        this._addEvt(this.canvas, "pointerrawupdate", e => {
+            if (this.disposed || this.viewOnly || !this.nativeMouseRequested || document.pointerLockElement !== this.canvas) return;
+            this.nativeRawPointerSeen = true;
+            if (e.movementX || e.movementY) this._sendAppPacket(buildInputMouseMove(false, e.movementX, e.movementY), false);
+        });
+
         this._addEvt(this.canvas, "mousedown", (e) => {
             if (this.disposed || this.viewOnly) return;
             e.preventDefault();
+            this.setInputCapture(true);
             unlockAudio();
             if (this.mouseRelative && document.pointerLockElement !== this.canvas) {
                 try { this.canvas.requestPointerLock(); } catch {}
-            } else {
+            } else if (document.pointerLockElement !== this.canvas) {
                 const pt = this._canvasNormalizedCoords(e);
                 if (pt) this._sendAppPacket(buildInputMouseMove(true, pt.x, pt.y));
             }
             const btn = e.button + 1;
-            if (btn >= 1 && btn <= 5) {
+            if (btn >= 1 && btn <= 5 && !this.heldButtons.has(btn)) {
                 this.heldButtons.add(btn);
                 this._sendAppPacket(buildInputMouseButton(btn, true));
             }
         });
 
-        this._addEvt(window, "mouseup", (e) => {
+        const releaseMouseButton = (e) => {
             if (this.disposed || this.viewOnly) return;
             const btn = e.button + 1;
             if (this.heldButtons.has(btn)) {
                 this.heldButtons.delete(btn);
                 this._sendAppPacket(buildInputMouseButton(btn, false));
             }
-        });
+        };
+        this._addEvt(window, "mouseup", releaseMouseButton);
+        this._addEvt(window, "pointerup", releaseMouseButton);
+        this._addEvt(window, "pointercancel", releaseMouseButton);
 
         this._addEvt(this.canvas, "wheel", (e) => {
-            if (this.disposed || this.viewOnly) return;
+            if (this.disposed || this.viewOnly || !this.inputCaptured) return;
             e.preventDefault();
             const scale = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? 360 : 1.2);
             const dy = -Math.round(e.deltaY * scale);
@@ -1809,6 +2235,8 @@ export class OsmiumRemoteSession {
 
         this._addEvt(window, "keydown", (e) => {
             if (this.disposed || this.viewOnly) return;
+            if (e.code === "F8") { this.setNativeMouse(!this.nativeMouseRequested); e.preventDefault(); return; }
+            if (!this.inputCaptured) return;
             if (this._isUiInputFocused()) return;
             const mapped = DOM_CODE_TO_VK[e.code];
             if (!mapped) return;
@@ -1819,7 +2247,7 @@ export class OsmiumRemoteSession {
         });
 
         this._addEvt(window, "keyup", (e) => {
-            if (this.disposed || this.viewOnly) return;
+            if (this.disposed || this.viewOnly || !this.inputCaptured) return;
             if (!this.heldKeys.has(e.code) && this._isUiInputFocused()) return;
             const mapped = DOM_CODE_TO_VK[e.code];
             if (!mapped) return;
@@ -1828,10 +2256,32 @@ export class OsmiumRemoteSession {
             this._sendAppPacket(buildInputKey(mapped.vk, 0, false, mapped.ext));
         });
 
-        this._addEvt(window, "blur", () => this._releaseAllHeldInputs());
+        this._addEvt(this.canvas, "mouseleave", () => { if (!document.fullscreenElement) this.setInputCapture(false); });
+        this._addEvt(window, "blur", () => this.setInputCapture(false));
+        this._addEvt(document, "fullscreenchange", () => { if (!document.fullscreenElement) this.setInputCapture(false); });
         this._addEvt(document, "pointerlockchange", () => {
             const locked = document.pointerLockElement === this.canvas;
+            this.nativeRawPointerSeen = false;
+            if (this.nativeMouseRequested) {
+                if (locked) this.setInputCapture(true);
+                this._sendAppPacket(buildControlMouseMode(locked ? 1 : 0, !locked));
+                this._sendAppPacket(buildControlNativeMouseCursor(locked));
+                if (!locked) {
+                    this.nativeMouseRequested = false;
+                    this.mouseRelative = false;
+                    this.canvas.style.cursor = this.remoteCursorCss || "default";
+                    this._releaseAllHeldInputs();
+                }
+                this._emit("nativeMouse", locked);
+            }
             this._emit("pointerLock", locked);
+        });
+        this._addEvt(document, "pointerlockerror", () => {
+            if (!this.nativeMouseRequested) return;
+            this.nativeMouseRequested = false;
+            this.mouseRelative = false;
+            this.canvas.style.cursor = this.remoteCursorCss || "default";
+            this._emit("nativeMouse", false);
         });
 
         let touchMode = "none";
@@ -2045,6 +2495,19 @@ export class OsmiumRemoteSession {
     close(notifyPeer = true, failed = false) {
         if (this.disposed) return;
         this.disposed = true;
+        if (this.pc) {
+            this.pc.onconnectionstatechange = null;
+            try { this.pc.close(); } catch {}
+            this.pc = null;
+        }
+        this.canvas.style.cursor = "";
+        this.canvas.classList.remove("input-overlay");
+        if (this.video) {
+            this.video.pause();
+            this.video.onloadedmetadata = null;
+            this.video.srcObject = null;
+            this.video.classList.add("hidden");
+        }
         this.signaling.sessionIds.delete(this.sessionId);
         if (this.connectTimer) clearTimeout(this.connectTimer);
         clearInterval(this.authTimer);
@@ -2053,6 +2516,7 @@ export class OsmiumRemoteSession {
         if (this.audioJitterTimer) clearInterval(this.audioJitterTimer);
         if (this.statsTimer) clearInterval(this.statsTimer);
         if (this.idrTimer) clearTimeout(this.idrTimer);
+        if (this.directReorderTimer) clearTimeout(this.directReorderTimer);
         if (this.touchLongPressTimer) clearTimeout(this.touchLongPressTimer);
         if (this.gamepadRaf) cancelAnimationFrame(this.gamepadRaf);
 
@@ -2063,9 +2527,6 @@ export class OsmiumRemoteSession {
 
         if (document.pointerLockElement === this.canvas) {
             try { document.exitPointerLock(); } catch {}
-        }
-        if (this.keyboardLocked && navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
-            try { navigator.keyboard.unlock(); } catch {}
         }
 
         if (notifyPeer && this.sessionId) {
@@ -2086,6 +2547,8 @@ export class OsmiumRemoteSession {
         try { this.videoDecoder?.close(); } catch {}
         try { this.audioDecoder?.close(); } catch {}
         try { this.audioWorklet?.disconnect(); } catch {}
+        try { this.audioGain?.disconnect(); } catch {}
+        this.audioGain = null;
         try { this.audioCtx?.close(); } catch {}
         this.frameBuffers.clear();
         this.audioJitterMap.clear();

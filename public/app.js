@@ -11,18 +11,21 @@ import {
     OsmiumRemoteSession
 } from "./relay-session.js";
 import { renderQrToCanvas } from "./qr.js";
+import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
+import { installFloatingKeyboard } from "./floating-keyboard.js";
+import { recordRecentVideoStats, summarizeRecentVideoStats } from "./diagnostic-stats.js";
 
 const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
 
 const DEFAULT_SETTINGS = {
+    connectionMode: "auto",
     resolution: DEFAULT_VIDEO_RESOLUTION,
     fps: 60,
     bitrateKbps: 8000,
     codec: 1,
     audioEnabled: true,
-    relativeMouse: false,
-    keyboardLock: true,
+    audioVolume: 1,
     gamepadEnabled: true,
     clipboardEnabled: true,
     theme: "light",
@@ -86,15 +89,134 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+let floatingKeyboard = null;
+let selectedVirtualKeys = [];
+let savedShortcuts = [];
+let shortcutPage = 0;
+let shortcutRevision = 0;
+let shortcutsLoaded = false;
+let shortcutsBusy = false;
+
+async function loadWebShortcuts() {
+    const result = await apiRequest("/web-api/shortcuts");
+    if (!result.ok || !result.json?.ok) throw new Error("load failed");
+    savedShortcuts = Array.isArray(result.json.data?.shortcuts) ? result.json.data.shortcuts : [];
+    shortcutRevision = Number(result.json.data?.revision) || 0;
+    shortcutsLoaded = true;
+    renderWebShortcuts();
+}
+
+async function saveWebShortcuts(next) {
+    if (shortcutsBusy || !shortcutsLoaded) return false;
+    shortcutsBusy = true;
+    try {
+        const result = await apiRequest("/web-api/shortcuts", { method: "POST", csrf: true, body: { shortcuts: next, revision: shortcutRevision } });
+        if (result.status === 409) {
+            await loadWebShortcuts();
+            showToast("快捷键已在其他设备更改，已刷新，请重试");
+            return false;
+        }
+        if (!result.ok || !result.json?.ok) throw new Error("save failed");
+        savedShortcuts = next; shortcutRevision = result.json.data.revision;
+        renderWebShortcuts(); return true;
+    } catch { showToast("快捷键保存失败，请检查网络和登录状态"); return false; }
+    finally { shortcutsBusy = false; }
+}
+
+function renderWebShortcuts() {
+    const list = $("keyboard-saved-shortcuts");
+    if (!list) return;
+    list.replaceChildren();
+    list.classList.toggle("hidden", !savedShortcuts.length);
+    if (savedShortcuts.length) floatingKeyboard?.ensureHeight(160);
+    const pageSize = 4;
+    const pageCount = Math.max(1, Math.ceil(savedShortcuts.length / pageSize));
+    shortcutPage = Math.min(shortcutPage, pageCount - 1);
+    for (const [offset, shortcut] of savedShortcuts.slice(shortcutPage * pageSize, (shortcutPage + 1) * pageSize).entries()) {
+        const index = shortcutPage * pageSize + offset;
+        const entry = document.createElement("span"); entry.className = "keyboard-saved-entry";
+        const run = document.createElement("button"); run.type = "button"; run.textContent = shortcut.name;
+        run.title = shortcut.keys.join(" + ");
+        run.onclick = async () => {
+            const keys = shortcut.keys.map(keySpec);
+            if (!state.session || keys.some(k => !k)) { showToast("快捷键包含不支持的按键"); return; }
+            run.disabled = true;
+            try { if (!await state.session.sendKeyCombination(keys)) showToast("快捷键发送失败"); }
+            finally { run.disabled = false; }
+        };
+        const remove = document.createElement("button"); remove.type = "button"; remove.className = "keyboard-delete-shortcut";
+        remove.textContent = "×"; remove.setAttribute("aria-label", `删除快捷键 ${shortcut.name}`);
+        remove.onclick = () => {
+            if (window.confirm(`确定删除快捷键“${shortcut.name}”吗？`)) {
+                void saveWebShortcuts(savedShortcuts.filter((_, i) => i !== index));
+            }
+        };
+        entry.append(run, remove); list.appendChild(entry);
+    }
+    if (pageCount > 1) {
+        const previous = document.createElement("button"); previous.type = "button"; previous.className = "mkey-btn";
+        previous.textContent = "‹"; previous.setAttribute("aria-label", "上一页快捷键"); previous.disabled = shortcutPage === 0;
+        previous.onclick = () => { shortcutPage--; renderWebShortcuts(); };
+        const page = document.createElement("span"); page.textContent = `${shortcutPage + 1}/${pageCount}`;
+        const next = document.createElement("button"); next.type = "button"; next.className = "mkey-btn";
+        next.textContent = "›"; next.setAttribute("aria-label", "下一页快捷键"); next.disabled = shortcutPage === pageCount - 1;
+        next.onclick = () => { shortcutPage++; renderWebShortcuts(); };
+        list.append(previous, page, next);
+    }
+}
+
+function renderSelectedVirtualKeys() {
+    const box = $("keyboard-selected-keys");
+    if (!box) return;
+    box.replaceChildren();
+    if (!selectedVirtualKeys.length) {
+        const empty = document.createElement("span");
+        empty.className = "keyboard-empty";
+        empty.textContent = "选择或按下最多 4 个按键";
+        box.appendChild(empty);
+    }
+    selectedVirtualKeys.forEach((item, index) => {
+        const tag = document.createElement("span");
+        tag.className = "keyboard-key-tag";
+        tag.append(document.createTextNode(item.label));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", `移除 ${item.label}`);
+        remove.onclick = () => {
+            selectedVirtualKeys.splice(index, 1);
+            renderSelectedVirtualKeys();
+        };
+        tag.appendChild(remove);
+        box.appendChild(tag);
+    });
+    const codes = selectedVirtualKeys.map(key => key.code);
+    document.querySelectorAll("[data-key-code]").forEach(btn => btn.classList.toggle("active", codes.includes(btn.dataset.keyCode)));
+}
+
+function addSelectedVirtualKey(code, label) {
+    if (!keySpec(code)) return;
+    if (selectedVirtualKeys.length >= 4) { showToast("组合键最多选择 4 个按键"); return; }
+    selectedVirtualKeys.push({ code, label });
+    renderSelectedVirtualKeys();
+}
+
+function clearSelectedVirtualKeys() {
+    selectedVirtualKeys = [];
+    renderSelectedVirtualKeys();
+}
+
 function loadSettings() {
     try {
         const raw = localStorage.getItem(SETTINGS_KEY);
         if (!raw) return { ...DEFAULT_SETTINGS };
         const parsed = JSON.parse(raw);
         const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+        if (!["auto", "punch", "direct", "relay"].includes(merged.connectionMode)) merged.connectionMode = "auto";
+        merged.audioVolume = Number.isFinite(Number(merged.audioVolume)) ? Math.max(0, Math.min(1, Number(merged.audioVolume))) : 1;
         merged.resolution = normalizeVideoResolution(merged.resolution);
-        if (![4000, 6000, VIDEO_BITRATE_MAX_KBPS].includes(Number(merged.bitrateKbps))) {
-            merged.bitrateKbps = VIDEO_BITRATE_MAX_KBPS;
+        if (![4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000].includes(Number(merged.bitrateKbps))) {
+            merged.bitrateKbps = DEFAULT_SETTINGS.bitrateKbps;
         }
         merged.theme = merged.theme === "dark" ? "dark" : "light";
         if (merged.language !== "zh-CN" && merged.language !== "en-US") {
@@ -1845,10 +1967,6 @@ function applyCapabilitiesToUi() {
     }
 
     $("row-audio").classList.toggle("hidden", !caps.canAudioDecode);
-    $("row-pointer-lock").classList.toggle("hidden", !caps.hasPointerLock);
-    $("row-pointer-lock-divider").classList.toggle("hidden", !caps.hasPointerLock || !caps.canAudioDecode);
-    $("row-keyboard-lock").classList.toggle("hidden", !caps.hasKeyboardLock);
-    $("row-keyboard-lock-divider").classList.toggle("hidden", !caps.hasKeyboardLock);
     $("row-gamepad").classList.toggle("hidden", !caps.hasGamepad);
     $("row-gamepad-divider").classList.toggle("hidden", !caps.hasGamepad);
 
@@ -1886,6 +2004,8 @@ function applyCapabilitiesToUi() {
 }
 
 function syncSettingsToControls() {
+    $("set-connection-mode").value = state.settings.connectionMode;
+    syncWinSelect($("set-connection-mode"));
     $("set-resolution").value = state.settings.resolution;
     $("set-fps").value = String(state.settings.fps);
     $("set-bitrate").value = String(state.settings.bitrateKbps);
@@ -1893,8 +2013,6 @@ function syncSettingsToControls() {
         $("set-codec").value = String(state.settings.codec);
     }
     $("set-audio").checked = Boolean(state.settings.audioEnabled);
-    $("set-relative-mouse").checked = Boolean(state.settings.relativeMouse);
-    $("set-keyboard-lock").checked = Boolean(state.settings.keyboardLock);
     $("set-gamepad").checked = Boolean(state.settings.gamepadEnabled);
     $("set-clipboard").checked = Boolean(state.settings.clipboardEnabled);
     $("set-theme").value = state.settings.theme;
@@ -2417,6 +2535,10 @@ function startRemoteSession(opts) {
         showToast(t("cooldown_toast", { sec }));
         return;
     }
+    // Request clipboard access while the connect action still has user activation.
+    if (!opts.viewOnly && state.settings.clipboardEnabled && navigator.clipboard?.readText) {
+        navigator.clipboard.readText().catch(() => {});
+    }
     if (state.session) {
         state.session.close(true, false);
         state.session = null;
@@ -2437,15 +2559,12 @@ function startRemoteSession(opts) {
     $("tb-display-select").textContent = "";
     syncWinSelect($("tb-display-select"));
 
-    const showMobileKb = !opts.viewOnly && (Boolean(state.caps.hasTouch) || window.matchMedia("(max-width: 820px)").matches);
+    const showMobileKb = !opts.viewOnly;
     const canFullscreen = typeof $("session-view").requestFullscreen === "function";
-    $("tb-btn-mouse").classList.toggle("hidden", opts.viewOnly || !state.caps.hasPointerLock);
-    $("tb-btn-mouse").classList.remove("active");
-    $("tb-btn-kblock").classList.toggle("hidden", opts.viewOnly || !state.caps.hasKeyboardLock);
-    $("tb-btn-kblock").classList.remove("active");
     $("tb-btn-audio").classList.toggle("hidden", !state.caps.canAudioDecode);
     $("tb-btn-audio").classList.toggle("active", Boolean(state.settings.audioEnabled));
     $("tb-btn-keyboard").classList.toggle("hidden", !showMobileKb);
+    $("tb-btn-native-mouse").classList.toggle("hidden", opts.viewOnly || !state.caps.hasPointerLock);
     $("tb-btn-keyboard").classList.remove("active");
     $("tb-btn-clipboard").classList.toggle("hidden", opts.viewOnly || !state.settings.clipboardEnabled);
     $("tb-btn-actions").classList.toggle("hidden", opts.viewOnly);
@@ -2469,6 +2588,7 @@ function startRemoteSession(opts) {
     const session = new OsmiumRemoteSession({
         signaling: state.signaling,
         canvas,
+        video: $("remote-video"),
         caps: state.caps,
         settings: { ...state.settings },
         callbacks: {
@@ -2481,19 +2601,21 @@ function startRemoteSession(opts) {
             established: () => {
                 $("session-loading").classList.add("hidden");
                 showWindowsFpsLimitNotice();
-                if (!opts.viewOnly && state.settings.relativeMouse && state.caps.hasPointerLock) {
-                    session.setRelativeMouse(true);
-                }
             },
             stats: (st) => {
+                session.latestVideoStats = st;
+                session.recentVideoStats = recordRecentVideoStats(session.recentVideoStats || [], st, Date.now());
+                if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "diagnostics") updateVideoDiagnostics(session);
                 const parts = [
+                    `${Number(st.mbps || 0).toFixed(2)} Mbps`,
                     st.width > 0 && st.height > 0 ? st.width + "×" + st.height : "",
-                    st.fps + t("stats_fps_unit"),
+                    Number(st.fps || 0).toFixed(1) + t("stats_fps_unit"),
+                    st.connectionType === "ipv6" ? "IPv6" : st.connectionType === "ipv4" ? "IPv4 P2P" : st.connectionType === "p2p" ? "P2P" : t("stats_relay"),
                     st.rttMs + "ms",
                     st.relayProtocol && t("stats_relay") + st.relayProtocol,
                     st.signalProtocol && t("stats_signal") + st.signalProtocol
                 ];
-                $("tb-stats").textContent = parts.filter(Boolean).join(" - ");
+                $("tb-stats").textContent = parts.filter(Boolean).join(" · ");
             },
             hostStatus: (hs) => {
                 const limit = hs.windowsFpsLimit;
@@ -2521,10 +2643,9 @@ function startRemoteSession(opts) {
                     sel.classList.add("hidden");
                 }
                 syncWinSelect(sel);
+                if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "display") renderSessionMoreMenu("display");
             },
-            pointerLock: (locked) => {
-                $("tb-btn-mouse").classList.toggle("active", locked);
-            },
+            nativeMouse: (active) => $("tb-btn-native-mouse").classList.toggle("active", Boolean(active)),
             clipboardText: (text) => {
                 state.lastClipboardFromHost = text;
                 if (state.caps.hasClipboard && document.hasFocus()) {
@@ -2544,6 +2665,12 @@ function startRemoteSession(opts) {
                 } else {
                     showToast(t("toast_captcha_popup_open"));
                 }
+            },
+            fallback: () => {
+                if (state.session !== session) return;
+                $("session-loading").classList.remove("hidden");
+                $("session-stage-text").textContent = t("stage_establishing_relay");
+                setTimeout(() => { if (state.session === session) startRemoteSession({ ...opts, relayOnly: true }); }, 1500);
             },
             error: (msg) => {
                 exitSessionView();
@@ -2577,13 +2704,7 @@ function releaseMobileMods() {
 function updateMobileImeViewportOffset() {
     const bar = $("mobile-ime-bar");
     if (!bar || bar.classList.contains("hidden")) return;
-    if (window.visualViewport) {
-        const vv = window.visualViewport;
-        const offset = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
-        bar.style.bottom = `${offset}px`;
-    } else {
-        bar.style.bottom = "0px";
-    }
+    floatingKeyboard?.restore();
 }
 
 function showMobileImeBar() {
@@ -2592,19 +2713,23 @@ function showMobileImeBar() {
     bar.classList.remove("hidden");
     $("tb-btn-keyboard").classList.add("active");
     updateMobileImeViewportOffset();
+    shortcutsLoaded = false;
+    savedShortcuts = [];
+    renderWebShortcuts();
+    void loadWebShortcuts().catch(() => showToast("无法加载账号快捷键"));
     const inp = $("mobile-ime-input");
     if (inp) {
         inp.value = "";
-        inp.focus();
     }
 }
 
 function hideMobileImeBar() {
     releaseMobileMods();
+    clearSelectedVirtualKeys();
+    $("keyboard-save-row")?.classList.add("hidden");
     const bar = $("mobile-ime-bar");
     if (bar) {
         bar.classList.add("hidden");
-        bar.style.bottom = "0px";
     }
     const btn = $("tb-btn-keyboard");
     if (btn) btn.classList.remove("active");
@@ -2616,6 +2741,8 @@ function hideMobileImeBar() {
 }
 
 function exitSessionView() {
+    $("session-volume-popup").classList.add("hidden");
+    $("session-more-menu").classList.add("hidden");
     hideMobileImeBar();
     if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -2629,6 +2756,13 @@ function openClipboardDialog() {
     area.className = "win-textarea";
     area.placeholder = t("ph_clipboard_text");
     area.value = state.lastClipboardFromHost || "";
+    if (navigator.clipboard?.readText && document.hasFocus()) {
+        navigator.clipboard.readText().then(text => {
+            if (!text || !state.session) return;
+            area.value = text;
+            state.session.sendClipboardText(text);
+        }).catch(() => {});
+    }
 
     openDialog({
         title: t("title_clipboard"),
@@ -2657,6 +2791,134 @@ function openClipboardDialog() {
             }
         ]
     });
+}
+
+function closeSessionMoreMenu() {
+    $("session-more-menu").classList.add("hidden");
+    $("tb-btn-actions").setAttribute("aria-expanded", "false");
+}
+
+function toggleSessionMoreMenu() {
+    if (!$('session-more-menu').classList.contains('hidden')) { closeSessionMoreMenu(); return; }
+    renderSessionMoreMenu();
+    $("session-more-menu").classList.remove("hidden");
+    $("tb-btn-actions").setAttribute("aria-expanded", "true");
+}
+
+function updateVideoDiagnostics(session) {
+    const area = $("session-diagnostics-text"), st = session?.latestVideoStats;
+    if (!area || !st) return;
+    const canvas = $("remote-canvas"), rect = canvas.getBoundingClientRect();
+    const scale = st.width && st.height ? Math.min(rect.width / st.width, rect.height / st.height) : 0;
+    const physicalWidth = Math.round(st.width * scale * (window.devicePixelRatio || 1));
+    const physicalHeight = Math.round(st.height * scale * (window.devicePixelRatio || 1));
+    const route = st.connectionType === "relay" ? t("stats_route_relay") : st.connectionType === "ipv4" ? t("stats_route_ipv4") : st.connectionType === "ipv6" ? t("stats_route_ipv6") : t("stats_route_p2p");
+    const recent = summarizeRecentVideoStats(session.recentVideoStats || []);
+    area.value = [
+        `${t("diag_route")}: ${route}`,
+        `${t("diag_received_size")}: ${st.width && st.height ? `${st.width} × ${st.height}` : "—"}`,
+        `${t("diag_display_size")}: ${physicalWidth && physicalHeight ? `${physicalWidth} × ${physicalHeight}` : "—"}`,
+        `${t("diag_codec")}: ${st.codec}`,
+        `视频链路: ${st.rtpVideoBytes != null ? "WebRTC RTP/SRTP 原生视频轨" : "云端中继兼容分片链路"}`,
+        `${t("diag_requested_rate")}: ${(st.requestedKbps / 1000).toFixed(2)} Mbps`,
+        `${t("diag_target_rate")}: ${(st.targetKbps / 1000).toFixed(2)} Mbps`,
+        `${t("diag_host_rate")}: ${Number.isFinite(Number(session.hostStatus?.bitrateKbps)) ? (Number(session.hostStatus.bitrateKbps) / 1000).toFixed(2) + " Mbps" : "—"}`,
+        `${t("diag_actual_rate")}: ${st.mbps.toFixed(2)} Mbps`,
+        `${t("diag_fps")}: ${st.fps.toFixed(1)} FPS`,
+        `${t("diag_rtt")}: ${Math.round(st.rttMs || 0)} ms`,
+        `RTP 视频累计接收: ${st.rtpVideoBytes != null ? Math.round(st.rtpVideoBytes / 1024) + " KiB" : "—"}`,
+        `RTP 丢包 / 抖动: ${st.rtpPacketsLost != null ? st.rtpPacketsLost + " / " + (st.rtpJitter * 1000).toFixed(1) + " ms" : "—"}`,
+        `${t("diag_peak_rate")}: ${recent ? recent.peakMbps.toFixed(2) + " Mbps" : "—"}`,
+        `${t("diag_peak_rtt")}: ${recent?.peakRttMs != null ? Math.round(recent.peakRttMs) + " ms" : "—"}`,
+        `${t("diag_active_fps")}: ${recent?.activeMinFps != null ? recent.activeMinFps.toFixed(1) + " FPS" : "—"}`,
+        `${t("diag_gaps")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.frameGapEvents}`,
+        `${t("diag_incomplete")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.incompleteFrames}`,
+        `${t("diag_missing")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.missingFrames}`,
+        `${t("diag_late")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.lateFrames}`,
+        `${t("diag_host_offered")}: ${st.hostWebrtcDiagnostics?.offered ?? "—"}`,
+        `${t("diag_host_sent")}: ${st.hostWebrtcDiagnostics?.sent ?? "—"}`,
+        `${t("diag_host_dropped")}: ${st.hostWebrtcDiagnostics?.dropped ?? "—"}`,
+        `${t("diag_host_queue")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.queuedBytes / 1024) + " KiB" : "—"}`,
+        `${t("diag_host_buffer")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.bufferedBytes / 1024) + " KiB" : "—"}`,
+        `发送队列容量触发丢弃: ${st.hostWebrtcDiagnostics?.dropQueue ?? "—"}`,
+        `WebRTC 缓冲超限触发丢弃: ${st.hostWebrtcDiagnostics?.dropBuffer ?? "—"}`,
+        `已丢弃帧的后续分片: ${st.hostWebrtcDiagnostics?.dropFollowup ?? "—"}`,
+        `发送异常或通道不可用丢弃: ${st.hostWebrtcDiagnostics?.dropOther ?? "—"}`,
+        `发送队列峰值: ${st.hostWebrtcDiagnostics?.peakQueue != null ? Math.round(st.hostWebrtcDiagnostics.peakQueue / 1024) + " KiB" : "—"}`,
+        `发送通道缓冲峰值: ${st.hostWebrtcDiagnostics?.peakBuffer != null ? Math.round(st.hostWebrtcDiagnostics.peakBuffer / 1024) + " KiB" : "—"}`,
+        `不完整帧缺少的分片数: ${st.diagMissingChunks ?? "—"}`,
+        `不完整关键帧: ${st.diagIncompleteKeyframes ?? "—"}`,
+        `网页待组装帧峰值: ${st.diagPeakFrames ?? "—"}`,
+        `缺帧触发关键帧恢复次数: ${st.diagLossKeyRequests ?? "—"}`,
+        `网页完整视频帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}）`,
+        `网页完整视频载荷: ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}（最大单帧 ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"}）`,
+        `网页完整帧最大到达间隔: ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
+        `网页解码队列峰值: ${st.maxDecodeQueue ?? "—"}`,
+        `网页关键帧请求: ${st.keyframeRequests ?? "—"}（当前不完整连续帧 ${st.incompleteFrameStreak ?? "—"}）`,
+        `网页直连密文/解密: ${st.directWireBytes != null ? Math.round(st.directWireBytes / 1024) + " KiB" : "—"}；${st.directDecryptSamples ?? "—"} 次，平均/最大 ${st.directDecryptAvgMs != null ? st.directDecryptAvgMs.toFixed(2) + "/" + st.directDecryptMaxMs.toFixed(2) + " ms" : "—"}`,
+        `网页完整帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}），载荷 ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}`,
+        `网页最大单帧/间隔: ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"} / ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
+        `网页解码提交/绘制/队列峰值: ${st.videoFramesSubmitted ?? "—"} / ${st.videoFramesRendered ?? "—"} / ${st.maxDecodeQueue ?? "—"}`,
+        `${t("diag_received_chunks")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.receivedVideoChunks}`,
+        `${t("diag_decode_errors")}: ${st.decodeErrors}`
+    ].join("\n");
+}
+
+function renderSessionMoreMenu(activePage = "") {
+    const menu = $("session-more-menu"), session = state.session;
+    menu.dataset.page = activePage;
+    menu.replaceChildren();
+    if (!session) return;
+    const section = (label, key) => {
+        const body = document.createElement("div"); body.className = `session-menu-page session-menu-${key}`;
+        if (!activePage) {
+            const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-action session-menu-forward";
+            button.textContent = label; button.onclick = () => renderSessionMoreMenu(key); menu.append(button);
+        } else if (activePage === key) {
+            const back = document.createElement("button"); back.type = "button"; back.className = "session-menu-back";
+            back.textContent = `‹  ${label}`; back.onclick = () => renderSessionMoreMenu(); menu.append(back, body);
+        }
+        return body;
+    };
+    const option = (sectionElement, label, value, current, onSelect) => {
+        const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-option";
+        button.textContent = `${String(value) === String(current) ? "✓ " : "　"}${label}`;
+        button.onclick = () => { onSelect(value); renderSessionMoreMenu(activePage); };
+        sectionElement.append(button);
+    };
+    const applyVideo = (key, value) => {
+        state.settings[key] = value; saveSettings(); syncSettingsToControls();
+        session.updateVideoParams({ resolution:state.settings.resolution, fps:state.settings.fps, bitrateKbps:state.settings.bitrateKbps });
+    };
+    const display = section(t("aria_switch_display"), "display");
+    const displays = Array.isArray(session.hostStatus?.displays) ? session.hostStatus.displays : [];
+    if (!displays.length) {
+        const hint = document.createElement("div"); hint.className = "session-menu-hint"; hint.textContent = t("session_displays_unavailable"); display.append(hint);
+    }
+    for (const d of displays) option(display, t("display_item", { n:Number(d.index)+1 }), d.index, session.hostStatus.activeDisplayIndex, value => session.switchDisplay(Number(value)));
+    const quality = section(t("dialog_quality_title"), "quality");
+    for (const [value,label] of [["native",t("opt_res_native")],["1080p","1080p"],["720p","720p"]]) option(quality, label, value, state.settings.resolution, v => applyVideo("resolution", v));
+    for (const [value, label] of [[ -1, t("opt_fps_follow") ], ...VIDEO_FPS_OPTIONS.filter(v => state.caps.allowHighFps || v <= 60).map(v => [v, `${v} FPS`])]) option(quality, label, value, state.settings.fps, v => applyVideo("fps", Number(v)));
+    const bitrate = section(t("set_br_title"), "bitrate");
+    for (const mbps of [4,6,8,12,16,24,32,48,64]) option(bitrate, `${mbps} Mbps`, mbps * 1000, state.settings.bitrateKbps, v => applyVideo("bitrateKbps", Number(v)));
+    const diagnostics = section(t("diag_title"), "diagnostics");
+    if (activePage === "diagnostics") {
+        const area = document.createElement("textarea"); area.id = "session-diagnostics-text"; area.className = "session-diagnostics-text"; area.readOnly = true; area.value = t("stats_preparing");
+        const note = document.createElement("div"); note.className = "session-menu-hint"; note.textContent = t("diag_note");
+        const copy = document.createElement("button"); copy.type = "button"; copy.className = "session-menu-action"; copy.textContent = t("diag_copy");
+        copy.onclick = async () => { try { await navigator.clipboard.writeText(area.value); showToast(t("diag_copied")); } catch { area.focus(); area.select(); } };
+        diagnostics.append(area, note, copy);
+        updateVideoDiagnostics(session);
+    }
+    const action = (label, fn, disabled = false) => {
+        if (activePage) return;
+        const button = document.createElement("button"); button.type = "button"; button.className = "session-menu-action"; button.textContent = label; button.disabled = disabled;
+        button.onclick = () => { closeSessionMoreMenu(); fn(); }; menu.append(button);
+    };
+    action(t("action_taskmgr"), () => session.sendSystemAction(2), session.viewOnly);
+    action(t("action_cad"), () => session.sendSystemAction(1), session.viewOnly);
+    action(t("action_refresh_frame"), () => session.requestKeyframe());
+    action(t("tb_clipboard"), () => openClipboardDialog(), session.viewOnly || !state.settings.clipboardEnabled);
 }
 
 function openSessionActionsDialog() {
@@ -2713,12 +2975,12 @@ function openQuickQualityDialog() {
         return { row, sel };
     };
 
-    const resOpts = Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value]);
+    const resOpts = Object.keys(VIDEO_RESOLUTIONS).map((value) => [value, value === "native" ? t("opt_res_native") : value]);
     const resCtl = makeSelect(t("set_res_title"), resOpts, state.settings.resolution);
     const fpsOpts = VIDEO_FPS_OPTIONS.filter((fps) => fps <= 60 || state.caps?.allowHighFps)
         .map((fps) => [String(fps), t(`opt_fps_${fps}`)]);
     const fpsCtl = makeSelect(t("set_fps_title"), fpsOpts, state.settings.fps);
-    const brCtl = makeSelect(t("set_br_title"), [["4000", "4M"], ["6000", "6M"], ["8000", "8M"]], state.settings.bitrateKbps);
+    const brCtl = makeSelect(t("set_br_title"), [4000, 6000, 8000, 12000, 16000, 24000, 32000, 48000, 64000].map(v => [String(v), `${v / 1000}M`]), state.settings.bitrateKbps);
 
     wrap.appendChild(resCtl.row);
     wrap.appendChild(fpsCtl.row);
@@ -2939,20 +3201,16 @@ function bindGlobalUi() {
         state.settings.audioEnabled = e.target.checked;
         saveSettings();
     };
-    $("set-relative-mouse").onchange = (e) => {
-        state.settings.relativeMouse = e.target.checked;
-        saveSettings();
-    };
-    $("set-keyboard-lock").onchange = (e) => {
-        state.settings.keyboardLock = e.target.checked;
-        saveSettings();
-    };
     $("set-gamepad").onchange = (e) => {
         state.settings.gamepadEnabled = e.target.checked;
         saveSettings();
     };
     $("set-clipboard").onchange = (e) => {
         state.settings.clipboardEnabled = e.target.checked;
+        saveSettings();
+    };
+    $("set-connection-mode").onchange = (e) => {
+        state.settings.connectionMode = ["auto", "punch", "direct", "relay"].includes(e.target.value) ? e.target.value : "auto";
         saveSettings();
     };
     $("set-theme").onchange = (e) => {
@@ -2987,6 +3245,8 @@ function bindGlobalUi() {
     };
 
     $("btn-toolbar-toggle").onclick = () => {
+        $("session-more-menu").classList.add("hidden");
+        $("session-volume-popup").classList.add("hidden");
         $("session-toolbar-wrap").classList.toggle("collapsed");
     };
     $("btn-cancel-connecting").onclick = () => {
@@ -3000,25 +3260,44 @@ function bindGlobalUi() {
     $("tb-display-select").onchange = (e) => {
         state.session?.switchDisplay(Number(e.target.value));
     };
-    $("tb-btn-mouse").onclick = () => {
-        if (!state.session) return;
-        const next = !state.session.mouseRelative;
-        state.session.setRelativeMouse(next);
-        $("tb-btn-mouse").classList.toggle("active", next);
-    };
-    $("tb-btn-kblock").onclick = async () => {
-        if (!state.session) return;
-        const next = !state.session.keyboardLocked;
-        const ok = await state.session.setKeyboardLock(next);
-        $("tb-btn-kblock").classList.toggle("active", ok);
-        if (next && !ok) showToast(t("toast_fullscreen_for_kblock"));
-    };
     $("tb-btn-audio").onclick = () => {
         if (!state.session) return;
         const nextMuted = !state.session.audioMuted;
         state.session.setAudioMuted(nextMuted);
         $("tb-btn-audio").classList.toggle("active", !nextMuted);
     };
+    let volumeHideTimer = null;
+    const showVolume = () => {
+        if (!state.session || !state.caps?.canAudioDecode || $("session-toolbar-wrap").classList.contains("collapsed")) return;
+        clearTimeout(volumeHideTimer);
+        const button = $("tb-btn-audio").getBoundingClientRect();
+        const popup = $("session-volume-popup");
+        popup.style.left = `${Math.max(8, Math.min(window.innerWidth - 208, button.left + button.width / 2 - 100))}px`;
+        popup.style.top = `${button.bottom + 6}px`;
+        popup.classList.remove("hidden");
+    };
+    const hideVolumeLater = () => { clearTimeout(volumeHideTimer); volumeHideTimer = setTimeout(() => $("session-volume-popup").classList.add("hidden"), 200); };
+    for (const element of [$("tb-btn-audio"), $("session-volume-popup")]) {
+        element.addEventListener("pointerenter", showVolume);
+        element.addEventListener("pointerleave", hideVolumeLater);
+    }
+    $("tb-btn-audio").addEventListener("focus", showVolume);
+    $("tb-btn-audio").addEventListener("pointerdown", event => { if (event.pointerType === "touch") showVolume(); });
+    document.addEventListener("pointerdown", event => {
+        if (!$("session-more-menu").contains(event.target) && !$("tb-btn-actions").contains(event.target)) $("session-more-menu").classList.add("hidden");
+        if (!$("session-volume-popup").contains(event.target) && !$("tb-btn-audio").contains(event.target)) {
+            $("session-volume-popup").classList.add("hidden");
+        }
+    });
+    $("session-volume-slider").value = String(Math.round(state.settings.audioVolume * 100));
+    $("session-volume-value").textContent = `${$("session-volume-slider").value}%`;
+    $("session-volume-slider").oninput = event => {
+        state.settings.audioVolume = Number(event.target.value) / 100;
+        $("session-volume-value").textContent = `${event.target.value}%`;
+        state.session?.setAudioVolume(state.settings.audioVolume);
+        saveSettings();
+    };
+    $("tb-btn-native-mouse").onclick = () => { if (state.session) state.session.setNativeMouse(!state.session.nativeMouseRequested); };
     $("tb-btn-keyboard").onclick = () => {
         if (!state.session) return;
         const bar = $("mobile-ime-bar");
@@ -3026,9 +3305,18 @@ function bindGlobalUi() {
         else hideMobileImeBar();
     };
     $("btn-mobile-ime-hide").onclick = () => hideMobileImeBar();
-    $("mobile-ime-form").onsubmit = (e) => {
+    $("mobile-ime-form").onsubmit = async (e) => {
         e.preventDefault();
         if (!state.session) return;
+        if ($("keyboard-combo-mode").checked) {
+            if (!selectedVirtualKeys.length) return;
+            const keys = selectedVirtualKeys.map(item => item.code).sort((a, b) =>
+                Number(/^(Control|Shift|Alt|Meta)/.test(b)) - Number(/^(Control|Shift|Alt|Meta)/.test(a)))
+                .map(keySpec).filter(Boolean);
+            const sent = await state.session.sendKeyCombination(keys);
+            if (sent) clearSelectedVirtualKeys();
+            return;
+        }
         const inp = $("mobile-ime-input");
         const val = inp.value;
         if (val) {
@@ -3048,50 +3336,108 @@ function bindGlobalUi() {
             releaseMobileMods();
         }
     });
-    document.querySelectorAll("[data-mmod]").forEach((btn) => {
-        btn.onclick = () => {
-            if (!state.session) return;
-            const mod = btn.dataset.mmod;
-            const vk = mod === "ctrl" ? 0x11 : 0x12;
-            const next = !mobileMods[mod];
-            mobileMods[mod] = next;
-            btn.classList.toggle("active", next);
-            state.session.sendVirtualKey(vk, next, false);
-        };
-    });
-    const mkeyMap = {
-        esc: [0x1B, false],
-        tab: [0x09, false],
-        win: [0x5B, true],
-        bksp: [0x08, false],
-        enter: [0x0D, false]
+    const fullKeyboard = $("full-keyboard");
+    floatingKeyboard = installFloatingKeyboard($("mobile-ime-bar"), $("keyboard-drag-handle"), $("keyboard-resize-handle"));
+    for (const row of KEYBOARD_ROWS) {
+        const rowEl = document.createElement("div");
+        rowEl.className = "full-keyboard-row";
+        for (const [label, code] of row) {
+            if (!keySpec(code)) continue;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "mkey-btn" + (code === "Space" ? " mkey-space" : "");
+            button.textContent = label;
+            button.dataset.keyCode = code;
+            rowEl.appendChild(button);
+        }
+        fullKeyboard.appendChild(rowEl);
+    }
+    $("keyboard-expand").onclick = event => {
+        const expanded = !fullKeyboard.classList.toggle("hidden");
+        event.currentTarget.setAttribute("aria-expanded", String(expanded));
+        event.currentTarget.textContent = expanded ? "收起 ⌃" : "展开 ⌄";
+        floatingKeyboard?.setExpanded();
     };
-    document.querySelectorAll("[data-mkey]").forEach((btn) => {
-        btn.onclick = () => {
-            if (!state.session) return;
-            const spec = mkeyMap[btn.dataset.mkey];
-            if (!spec) return;
-            state.session.sendKeyTap(spec[0], spec[1]);
-            releaseMobileMods();
-        };
+    $("keyboard-combo-mode").onchange = event => {
+        const enabled = event.currentTarget.checked;
+        if (enabled) state.session?.setInputCapture(false);
+        $("mobile-ime-input").classList.toggle("hidden", enabled);
+        $("keyboard-selected-keys").classList.toggle("hidden", !enabled);
+        $("keyboard-clear-combination").classList.toggle("hidden", !enabled);
+        $("keyboard-save-shortcut").classList.toggle("hidden", !enabled);
+        if (!enabled) $("keyboard-save-row").classList.add("hidden");
+        $("mobile-ime-form").querySelector('button[type="submit"]').textContent = enabled ? "发送组合键" : t("key_send");
+        clearSelectedVirtualKeys();
+    };
+    $("keyboard-clear-combination").onclick = clearSelectedVirtualKeys;
+    $("keyboard-save-shortcut").onclick = () => {
+        if (!selectedVirtualKeys.length) { showToast("请先选择按键"); return; }
+        if (!shortcutsLoaded) { showToast("快捷键尚未加载，请稍后再试"); return; }
+        $("keyboard-save-row").classList.remove("hidden");
+        $("keyboard-shortcut-name").value = "";
+        floatingKeyboard?.ensureHeight(190);
+        $("keyboard-shortcut-name").focus();
+    };
+    $("keyboard-cancel-save").onclick = () => $("keyboard-save-row").classList.add("hidden");
+    $("keyboard-confirm-save").onclick = async () => {
+        const name = $("keyboard-shortcut-name").value.trim();
+        if (!name || Array.from(name).length > 32) { showToast("请输入不超过 32 个字符的名称"); return; }
+        if (!selectedVirtualKeys.length || savedShortcuts.length >= 64) return;
+        const keys = selectedVirtualKeys.map(item => item.code).sort((a, b) =>
+            Number(/^(Control|Shift|Alt|Meta)/.test(b)) - Number(/^(Control|Shift|Alt|Meta)/.test(a)));
+        if (await saveWebShortcuts([...savedShortcuts, { name, keys }])) $("keyboard-save-row").classList.add("hidden");
+    };
+    $("mobile-ime-bar").addEventListener("click", event => {
+        const btn = event.target.closest("[data-key-code]");
+        if (!btn || !state.session) return;
+        const spec = keySpec(btn.dataset.keyCode);
+        if (!spec) return;
+        if (!$("keyboard-combo-mode").checked) {
+            state.session.sendKeyTap(spec.vk, spec.ext);
+            return;
+        }
+        addSelectedVirtualKey(btn.dataset.keyCode, btn.textContent.trim());
     });
+    document.addEventListener("keydown", event => {
+        if (!state.session || $("mobile-ime-bar").classList.contains("hidden") ||
+            !$("keyboard-combo-mode").checked || event.target === $("keyboard-shortcut-name") || !$("modal-backdrop").classList.contains("hidden") ||
+            !keySpec(event.code)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const item = KEYBOARD_ROWS.flat().find(([, code]) => code === event.code);
+        addSelectedVirtualKey(event.code, item?.[0] || event.code);
+    }, true);
+    document.addEventListener("keyup", event => {
+        if (!state.session || $("mobile-ime-bar").classList.contains("hidden") ||
+            !$("keyboard-combo-mode").checked || event.target === $("keyboard-shortcut-name") || !keySpec(event.code)) return;
+        event.preventDefault();
+        event.stopPropagation();
+    }, true);
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", updateMobileImeViewportOffset);
         window.visualViewport.addEventListener("scroll", updateMobileImeViewportOffset);
     }
     $("tb-btn-clipboard").onclick = () => openClipboardDialog();
-    $("tb-btn-actions").onclick = () => openSessionActionsDialog();
+    $("tb-btn-actions").onclick = () => {
+        const menu = $("session-more-menu");
+        if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+        renderSessionMoreMenu();
+        const rect = $("tb-btn-actions").getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 268, rect.left))}px`;
+        menu.style.top = `${rect.bottom + 6}px`;
+        menu.classList.remove("hidden");
+    };
     $("tb-btn-fullscreen").onclick = async () => {
         const el = $("session-view");
         try {
             if (document.fullscreenElement) {
+                state.session?.setInputCapture(false);
                 await document.exitFullscreen();
             } else {
+                state.session?.setInputCapture(false);
                 await el.requestFullscreen();
-                if (state.session && state.settings.keyboardLock && state.caps?.hasKeyboardLock) {
-                    const ok = await state.session.setKeyboardLock(true);
-                    $("tb-btn-kblock").classList.toggle("active", ok);
-                }
+                state.session?.setInputCapture(true);
             }
         } catch {}
     };

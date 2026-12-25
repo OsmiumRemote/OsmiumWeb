@@ -30,8 +30,19 @@ export const APP_PKT = Object.freeze({
     CONTROL_MOUSE_MODE: 0x3a,
     CONTROL_SYSTEM_ACTION: 0x3d,
     HOST_STATUS_JSON: 0x3f,
-    AUX_DATA: 0x40
+    AUX_DATA: 0x40,
+    HOST_CURSOR_SHAPE: 0x42,
+    CONTROL_NATIVE_MOUSE_CURSOR: 0x54
 });
+
+export function cursorCssForShapePacket(packet) {
+    if (!(packet instanceof Uint8Array) || packet.length < 8 || packet[0] !== APP_PKT.HOST_CURSOR_SHAPE) return null;
+    const shape = new DataView(packet.buffer, packet.byteOffset, packet.byteLength).getUint16(4, true);
+    return ({ 0: "none", 32512: "default", 32513: "text", 32514: "wait", 32515: "crosshair",
+        32516: "n-resize", 32642: "nwse-resize", 32643: "nesw-resize", 32644: "ew-resize",
+        32645: "ns-resize", 32646: "move", 32648: "not-allowed", 32649: "pointer",
+        32650: "progress", 32651: "help", 32671: "pointer", 32672: "pointer", 32700: "default" })[shape] || "default";
+}
 
 export const AUDIO_FLAG = Object.freeze({
     STREAM_START: 0x01,
@@ -425,6 +436,13 @@ export function buildControlMouseMode(mouseMode, hideHostCursor) {
     dv.setInt32(4, mouseMode | 0, true);
     dv.setInt32(8, hideHostCursor ? 1 : 0, true);
     dv.setInt32(12, 0, true);
+    return buf;
+}
+
+export function buildControlNativeMouseCursor(enabled) {
+    const buf = new Uint8Array(8);
+    buf[0] = APP_PKT.CONTROL_NATIVE_MOUSE_CURSOR;
+    new DataView(buf.buffer).setInt32(4, enabled ? 1 : 0, true);
     return buf;
 }
 

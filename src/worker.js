@@ -1435,6 +1435,23 @@ async function handleWebApi(request, env, url) {
         return jsonResponse({ ok: true, code: 0 }, 200, signalingOrigin, clearAll);
     }
 
+    if (pathname === "/web-api/shortcuts" && (method === "GET" || method === "POST")) {
+        const active = await resolveActiveSession(env, cookies, signalingOrigin, isSecure, false);
+        if (!active.ok) return jsonResponse({ ok: false, code: 2001 }, 401, signalingOrigin, active.clearCookie ? [active.clearCookie] : []);
+        if (method === "POST" && !timingSafeEqual((request.headers.get("X-CSRF-Token") || "").trim(), active.sess.csrfToken))
+            return jsonResponse({ ok: false, code: 2001 }, 403, signalingOrigin);
+        const body = method === "POST" ? await readJsonPayload(request, 16384) : null;
+        if (method === "POST" && !body) return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
+        try {
+            const res = await upstreamFetch(env, signalingOrigin, "/api/account/web-shortcuts", {
+                method, headers: { "X-LToken": active.ltoken, ...(body ? { "Content-Type": "application/json" } : {}) },
+                ...(body ? { body: JSON.stringify(body) } : {})
+            });
+            return jsonResponse(res.json || { ok: false, code: 5001 }, res.status || 502, signalingOrigin,
+                active.rotatedCookie ? [active.rotatedCookie] : []);
+        } catch { return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin); }
+    }
+
     if (pathname === "/web-api/devices" && method === "GET") {
         const active = await resolveActiveSession(env, cookies, signalingOrigin, isSecure, false);
         if (!active.ok) {

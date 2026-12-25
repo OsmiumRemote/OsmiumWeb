@@ -344,10 +344,11 @@
                     <div class="setting-row-desc" data-i18n="set_res_desc">选择远控画面的目标清晰度</div>
                   </div>
                   <select id="set-resolution" class="win-select">
+                    <option value="native" data-i18n="opt_res_native">跟随被控端</option>
                     <option value="8K">8K</option>
                     <option value="4K">4K</option>
                     <option value="1440p">1440p</option>
-                    <option value="1080p" selected>1080p</option>
+                    <option value="1080p">1080p</option>
                     <option value="720p">720p</option>
                   </select>
                 </div>
@@ -359,9 +360,14 @@
                     <div class="setting-row-desc" data-i18n="set_fps_desc">更高帧率带来更顺滑的画面体验</div>
                   </div>
                   <select id="set-fps" class="win-select">
+                    <option value="-1" data-i18n="opt_fps_follow">跟随被控端刷新率</option>
                     <option value="30" data-i18n="opt_fps_30">30帧</option>
                     <option value="60" data-i18n="opt_fps_60">60帧</option>
+                    <option value="90" data-chrome-only="1">90 FPS</option>
                     <option value="120" data-chrome-only="1" data-i18n="opt_fps_120">120帧</option>
+                    <option value="144" data-chrome-only="1">144 FPS</option>
+                    <option value="165" data-chrome-only="1">165 FPS</option>
+                    <option value="180" data-chrome-only="1">180 FPS</option>
                     <option value="240" data-chrome-only="1" data-i18n="opt_fps_240">240帧</option>
                     <option value="360" data-chrome-only="1" data-i18n="opt_fps_360">360帧</option>
                     <option value="460" data-chrome-only="1" data-i18n="opt_fps_460">460帧</option>
@@ -378,6 +384,12 @@
                     <option value="4000">4M</option>
                     <option value="6000">6M</option>
                     <option value="8000">8M</option>
+                    <option value="12000">12M</option>
+                    <option value="16000">16M</option>
+                    <option value="24000">24M</option>
+                    <option value="32000">32M</option>
+                    <option value="48000">48M</option>
+                    <option value="64000">64M</option>
                   </select>
                 </div>
                 <div id="row-codec-divider" class="win-divider"></div>
@@ -404,34 +416,6 @@
                   </div>
                   <label class="win-toggle">
                     <input id="set-audio" type="checkbox" checked>
-                    <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
-                  </label>
-                </div>
-                <div id="row-pointer-lock-divider" class="win-divider"></div>
-                <div id="row-pointer-lock" class="win-setting-row">
-                  <div class="setting-row-icon">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-7 7v6a7 7 0 0 0 14 0V9a7 7 0 0 0-7-7z"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-                  </div>
-                  <div class="setting-row-text">
-                    <div class="setting-row-title" data-i18n="set_mouse_title">默认启用锁定鼠标</div>
-                    <div class="setting-row-desc" data-i18n="set_mouse_desc">适用于游戏或3D场景中的相对视角移动</div>
-                  </div>
-                  <label class="win-toggle">
-                    <input id="set-relative-mouse" type="checkbox">
-                    <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
-                  </label>
-                </div>
-                <div id="row-keyboard-lock-divider" class="win-divider"></div>
-                <div id="row-keyboard-lock" class="win-setting-row">
-                  <div class="setting-row-icon">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
-                  </div>
-                  <div class="setting-row-text">
-                    <div class="setting-row-title" data-i18n="set_kblock_title">全屏时捕获系统快捷键</div>
-                    <div class="setting-row-desc" data-i18n="set_kblock_desc">全屏状态下将Alt+Tab、Win等组合键直接发送至远程电脑</div>
-                  </div>
-                  <label class="win-toggle">
-                    <input id="set-keyboard-lock" type="checkbox" checked>
                     <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
                   </label>
                 </div>
@@ -468,6 +452,18 @@
 
             <div id="subpanel-general" class="win-subpanel hidden">
               <div class="win-grouped-card">
+                <div class="win-setting-row" id="row-connection-mode">
+                  <div class="setting-row-text">
+                    <div class="setting-row-title" data-i18n="set_connection_title">连接方式</div>
+                    <div class="setting-row-desc" data-i18n="set_connection_desc">控制下一次远控连接允许使用的网络路径</div>
+                  </div>
+                  <select id="set-connection-mode" class="win-select">
+                    <option value="auto" data-i18n="opt_connection_auto">自动</option>
+                    <option value="punch" data-i18n="opt_connection_punch">仅打洞</option>
+                    <option value="direct" data-i18n="opt_connection_direct">仅直连</option>
+                    <option value="relay" data-i18n="opt_connection_relay">仅中转</option>
+                  </select>
+                </div>
                 <div class="win-setting-row">
                   <div class="setting-row-icon">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -508,6 +504,7 @@
 <section id="session-view" class="session-view hidden" data-i18n-aria="session_aria" aria-label="远程桌面会话">
   <div id="session-stage" class="session-stage">
     <canvas id="remote-canvas" class="remote-canvas"></canvas>
+    <video id="remote-video" class="remote-video hidden" autoplay playsinline muted></video>
     <div id="session-loading" class="session-loading">
       <div class="win-spinner large"></div>
       <div id="session-stage-text" class="session-stage-text" data-i18n="session_connecting">正在连接...</div>
@@ -527,14 +524,6 @@
       </div>
       <div class="toolbar-actions">
         <select id="tb-display-select" class="tb-select hidden" data-i18n-aria="aria_switch_display" aria-label="切换显示器"></select>
-        <button id="tb-btn-mouse" type="button" class="tb-btn" data-i18n-title="title_lock_mouse" title="切换锁定鼠标">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-7 7v6a7 7 0 0 0 14 0V9a7 7 0 0 0-7-7z"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-          <span data-i18n="tb_lock_mouse">锁定鼠标</span>
-        </button>
-        <button id="tb-btn-kblock" type="button" class="tb-btn hidden" data-i18n-title="title_capture_keys" title="捕获系统快捷键">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M7 16h10"/></svg>
-          <span data-i18n="tb_capture_keys">捕获快捷键</span>
-        </button>
         <button id="tb-btn-audio" type="button" class="tb-btn" data-i18n-title="title_toggle_audio" title="静音或恢复声音">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
           <span data-i18n="tb_audio">声音</span>
@@ -542,6 +531,10 @@
         <button id="tb-btn-keyboard" type="button" class="tb-btn hidden" data-i18n-title="title_keyboard" title="输入键盘">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M11 13h.01M15 13h.01M8 16h8"/></svg>
           <span data-i18n="tb_keyboard">键盘</span>
+        </button>
+        <button id="tb-btn-native-mouse" type="button" class="tb-btn" title="原生鼠标：锁定指针，按 F8 开关">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 3l14 8-7 2-2 7L5 3z"/><path d="M13 14l5 5"/></svg>
+          <span>原生鼠标</span>
         </button>
         <button id="tb-btn-clipboard" type="button" class="tb-btn" data-i18n-title="title_clipboard" title="剪贴板文本">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
@@ -562,21 +555,39 @@
     </div>
   </div>
 
+  <div id="session-more-menu" class="session-more-menu hidden" aria-label="更多操作"></div>
+  <div id="session-volume-popup" class="session-volume-popup hidden">
+    <div class="session-volume-heading"><span>音量</span><span id="session-volume-value">100%</span></div>
+    <input id="session-volume-slider" type="range" min="0" max="100" value="100" aria-label="音量">
+  </div>
   <div id="mobile-ime-bar" class="mobile-ime-bar hidden">
-    <div class="mobile-key-strip">
-      <button type="button" class="mkey-btn" data-mkey="esc">Esc</button>
-      <button type="button" class="mkey-btn" data-mkey="tab">Tab</button>
-      <button type="button" class="mkey-btn" data-mmod="ctrl">Ctrl</button>
-      <button type="button" class="mkey-btn" data-mmod="alt">Alt</button>
-      <button type="button" class="mkey-btn" data-mkey="win">Win</button>
-      <button type="button" class="mkey-btn" data-mkey="bksp">⌫</button>
-      <button type="button" class="mkey-btn" data-mkey="enter">↵</button>
-      <button id="btn-mobile-ime-hide" type="button" class="mkey-btn close" data-i18n="key_hide">收起</button>
+    <div class="keyboard-header">
+      <div id="keyboard-drag-handle" class="keyboard-drag-handle" title="拖动键盘位置">键盘 ⋮⋮</div>
+      <button id="btn-mobile-ime-hide" type="button" class="keyboard-close" aria-label="关闭键盘" title="关闭键盘">×</button>
     </div>
+    <div id="keyboard-saved-shortcuts" class="keyboard-saved-shortcuts hidden" aria-label="已保存的快捷键"></div>
+    <div class="mobile-key-strip">
+      <label class="keyboard-combo-toggle"><input id="keyboard-combo-mode" type="checkbox">组合键</label>
+      <button type="button" class="mkey-btn" data-key-code="ControlLeft">Ctrl</button>
+      <button type="button" class="mkey-btn" data-key-code="ShiftLeft">Shift</button>
+      <button type="button" class="mkey-btn" data-key-code="AltLeft">Alt</button>
+      <button type="button" class="mkey-btn" data-key-code="MetaLeft">Win</button>
+      <button id="keyboard-save-shortcut" type="button" class="mkey-btn hidden">保存快捷键</button>
+      <button id="keyboard-expand" type="button" class="mkey-btn" aria-expanded="false" aria-controls="full-keyboard">展开 ⌄</button>
+    </div>
+    <div id="keyboard-save-row" class="mobile-ime-row hidden">
+      <input id="keyboard-shortcut-name" class="mobile-ime-input" type="text" maxlength="32" placeholder="为快捷键命名">
+      <button id="keyboard-confirm-save" type="button" class="mkey-btn">保存</button>
+      <button id="keyboard-cancel-save" type="button" class="mkey-btn">取消</button>
+    </div>
+    <div id="full-keyboard" class="full-keyboard hidden" aria-label="完整键盘"></div>
     <form id="mobile-ime-form" class="mobile-ime-row" novalidate>
       <input id="mobile-ime-input" class="mobile-ime-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-i18n-placeholder="ph_mobile_ime" placeholder="输入文字发送到远程电脑">
+      <div id="keyboard-selected-keys" class="mobile-ime-input keyboard-selected-keys hidden" aria-label="已选择的组合键" aria-live="polite"><span class="keyboard-empty">选择或按下最多 4 个按键</span></div>
+      <button id="keyboard-clear-combination" type="button" class="mkey-btn hidden">取消</button>
       <button type="submit" class="mobile-ime-send" data-i18n="key_send">发送</button>
     </form>
+    <button id="keyboard-resize-handle" type="button" class="keyboard-resize-handle" aria-label="拖动调整键盘大小" title="拖动调整大小">◢</button>
   </div>
 </section>
 
