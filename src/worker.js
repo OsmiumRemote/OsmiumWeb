@@ -446,6 +446,7 @@ async function handleWebApi(request, env, url) {
                 code: 0,
                 data: {
                     google: Boolean(data.google),
+                    github: Boolean(data.github),
                     qq: Boolean(data.qq),
                     wechat: Boolean(data.wechat),
                     providers: Array.isArray(data.providers) ? data.providers : []
@@ -916,7 +917,7 @@ async function handleWebApi(request, env, url) {
         const body = await readJsonPayload(request, 4096);
         if (!body) return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
         const provider = typeof body.provider === "string" ? body.provider.trim().toLowerCase() : "";
-        if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
+        if (!["google", "github", "qq", "wechat"].includes(provider)) {
             return jsonResponse({ ok: false, code: 1014 }, 400, signalingOrigin);
         }
         const dev = await ensureDeviceId(env, cookies, isSecure);
