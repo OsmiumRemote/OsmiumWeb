@@ -293,6 +293,7 @@ function renderOAuthButtons() {
         google: t("oauth_google"),
         github: t("oauth_github"),
         microsoft: t("oauth_microsoft"),
+        apple: t("oauth_apple"),
         qq: t("oauth_qq"),
         wechat: t("oauth_wechat")
     };
@@ -1438,6 +1439,9 @@ function runAuthCaptchaChallenge(captchaUrl, kind, qrGen = null, challengeId = "
 }
 
 function providerIconSvg(provider) {
+    if (provider === "apple") {
+        return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17 0C17 2.7 14.8 5 12 5.1C11.7 2.6 14.5 0.1 17 0Z M21.6 17.6C21.1 19.6 18.8 24 16.5 24C15.2 24 14.2 23.2 12.6 23.2C11 23.2 9.7 24 8.6 24C6 24 2.5 18.6 2.5 12.8C2.5 8.6 5.3 5.6 8.6 5.6C10 5.6 11.6 6.5 12.6 6.5C13.6 6.5 15.2 5.4 17 5.5C18.8 5.6 20.4 6.3 21.4 7.9C17.4 10.1 17.7 15.7 21.6 17.6Z"/></svg>';
+    }
     if (provider === "microsoft") {
         return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0H11V11H0Z"/><path fill="#7fba00" d="M13 0H24V11H13Z"/><path fill="#00a4ef" d="M0 13H11V24H0Z"/><path fill="#ffb900" d="M13 13H24V24H13Z"/></svg>';
     }

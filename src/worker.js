@@ -448,6 +448,7 @@ async function handleWebApi(request, env, url) {
                     google: Boolean(data.google),
                     github: Boolean(data.github),
                     microsoft: Boolean(data.microsoft),
+                    apple: Boolean(data.apple),
                     qq: Boolean(data.qq),
                     wechat: Boolean(data.wechat),
                     providers: Array.isArray(data.providers) ? data.providers : []
@@ -918,7 +919,7 @@ async function handleWebApi(request, env, url) {
         const body = await readJsonPayload(request, 4096);
         if (!body) return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
         const provider = typeof body.provider === "string" ? body.provider.trim().toLowerCase() : "";
-        if (!["google", "github", "microsoft", "qq", "wechat"].includes(provider)) {
+        if (!["google", "github", "microsoft", "apple", "qq", "wechat"].includes(provider)) {
             return jsonResponse({ ok: false, code: 1014 }, 400, signalingOrigin);
         }
         const dev = await ensureDeviceId(env, cookies, isSecure);
