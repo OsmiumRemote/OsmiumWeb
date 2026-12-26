@@ -14,6 +14,9 @@ import { renderQrToCanvas } from "./qr.js";
 import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
 import { installFloatingKeyboard } from "./floating-keyboard.js";
 import { recordRecentVideoStats, summarizeRecentVideoStats } from "./diagnostic-stats.js";
+import { feedbackDialog, sessionDiagnostics, openFeedback, clearFeedback } from "./feedback.js";
+
+const feedbackUI = { openDialog, closeDialog, showToast, refreshSessionToken };
 
 const SETTINGS_KEY = "osmium_web_prefs_v1";
 const RECENT_KEY = "osmium_web_recent_ids_v1";
@@ -1852,6 +1855,8 @@ async function handleRecoverySubmit(e) {
 }
 
 function showAuthView() {
+    state.session?.feedback?.finish();
+    clearFeedback();
     stopAuthPolling();
     stopWebQrLogin(false);
     hideFlyout();
@@ -1893,6 +1898,8 @@ function enterAuthenticatedApp(sessionPayload) {
     state.wsToken = sessionPayload.wsToken || "";
     state.deviceId = sessionPayload.deviceId || "";
     state.signalingUrl = sessionPayload.signalingUrl || DEFAULT_SIGNALING_URL;
+    const manualFeedback = new URLSearchParams(location.search).get("feedback") === "login";
+    if (manualFeedback) history.replaceState(null, "", location.pathname);
 
     $("boot-screen").classList.add("hidden");
     $("auth-view").classList.add("hidden");
@@ -1902,6 +1909,9 @@ function enterAuthenticatedApp(sessionPayload) {
     applyCapabilitiesToUi();
     syncSettingsToControls();
     renderRecentList();
+    if (manualFeedback) {
+        openFeedback(state, feedbackUI, [], "/", true);
+    }
     connectSignaling();
     refreshDevices();
     requestAnimationFrame(() => {
@@ -2552,6 +2562,7 @@ function startRemoteSession(opts) {
         navigator.clipboard.readText().catch(() => {});
     }
     if (state.session) {
+        state.session.feedback?.finish(20);
         state.session.close(true, false);
         state.session = null;
     }
@@ -2597,6 +2608,7 @@ function startRemoteSession(opts) {
         showToast(t("toast_windows_fps_limit", { requested: limit.requested, limit: limit.max }), 4200);
     };
 
+    const feedback = sessionDiagnostics(state.user?.user_id);
     const session = new OsmiumRemoteSession({
         signaling: state.signaling,
         canvas,
@@ -2611,10 +2623,12 @@ function startRemoteSession(opts) {
                 $("tb-host-name").textContent = name;
             },
             established: () => {
+                feedback.connected();
                 $("session-loading").classList.add("hidden");
                 showWindowsFpsLimitNotice();
             },
             stats: (st) => {
+                feedback.sample(st);
                 session.latestVideoStats = st;
                 session.recentVideoStats = recordRecentVideoStats(session.recentVideoStats || [], st, Date.now());
                 if (!$("session-more-menu").classList.contains("hidden") && $("session-more-menu").dataset.page === "diagnostics") updateVideoDiagnostics(session);
@@ -2685,6 +2699,7 @@ function startRemoteSession(opts) {
                 setTimeout(() => { if (state.session === session) startRemoteSession({ ...opts, relayOnly: true }); }, 1500);
             },
             error: (msg) => {
+                feedback.finish(18);
                 exitSessionView();
                 showToast(msg, 4200);
             },
@@ -2695,6 +2710,7 @@ function startRemoteSession(opts) {
         }
     });
 
+    session.feedback = feedback;
     state.session = session;
     session.start(opts);
 }
@@ -2753,6 +2769,7 @@ function hideMobileImeBar() {
 }
 
 function exitSessionView() {
+    state.session?.feedback?.finish();
     $("session-volume-popup").classList.add("hidden");
     $("session-more-menu").classList.add("hidden");
     hideMobileImeBar();
@@ -3186,7 +3203,7 @@ function bindGlobalUi() {
         renderDevices();
     };
 
-    document.querySelectorAll(".win-nav-item").forEach((btn) => {
+    document.querySelectorAll(".win-nav-item[data-tab]").forEach((btn) => {
         btn.onclick = () => switchTab(btn.dataset.tab, Number(btn.dataset.index || 0));
     });
     document.querySelectorAll(".win-subtab").forEach((btn) => {
@@ -3237,6 +3254,7 @@ function bindGlobalUi() {
         applyLanguage(state.settings.language);
     };
 
+    $("btn-feedback").onclick = () => feedbackDialog(state, feedbackUI);
     $("btn-logout").onclick = () => {
         openDialog({
             title: t("btn_logout"),

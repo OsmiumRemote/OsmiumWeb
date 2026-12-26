@@ -2051,6 +2051,24 @@ button, input, select, textarea {
     gap: 8px;
 }
 
+.feedback-dialog, .feedback-logs {
+    display: grid;
+    gap: 10px;
+}
+.feedback-dialog p { margin: 0; }
+.feedback-logs { max-height: min(38vh, 320px); overflow: auto; }
+.feedback-logs label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px;
+    border: 1px solid var(--win-divider);
+    border-radius: 6px;
+    cursor: pointer;
+}
+.feedback-logs input { accent-color: var(--win-accent); flex-shrink: 0; }
+.win-dialog-footer:has(.win-btn:nth-child(3)) { flex-wrap: wrap; }
+
 .dialog-menu-list {
     display: flex;
     flex-direction: column;
@@ -2552,7 +2570,7 @@ button, input, select, textarea {
         order: 2;
         width: 100%;
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
         background: var(--win-shell-bg);
         border-top: 1px solid var(--win-divider);
