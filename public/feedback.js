@@ -7,7 +7,7 @@ const bounds = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1000, 60000, 1000, 1000000, 1, 1, 
 const now = () => Math.floor(Date.now() / 1000);
 let busy = false;
 
-export function safeRecord(input) {
+export function safeRecord(input, local = false) {
     if (!input || !Number.isSafeInteger(input.at) || input.at < 1577836800 || input.at > now() + 86400 ||
         !Number.isSafeInteger(input.duration) || input.duration < 0 || input.duration > 604800 ||
         !Array.isArray(input.events) || !input.events.length || input.events.length > 48) return null;
@@ -18,13 +18,13 @@ export function safeRecord(input) {
         if (offset < 0 || offset > 604800 || code < 1 || code >= bounds.length || value < 0 || value > bounds[code]) return null;
         events.push([offset, code, value]);
     }
-    return { at: Math.floor(input.at / 60) * 60, role: "controller", duration: input.duration, events };
+    return { at: local ? input.at : Math.floor(input.at / 60) * 60, role: "controller", duration: input.duration, events };
 }
 
 function records(uid) {
     try {
         const stored = JSON.parse(sessionStorage.getItem(storageKey));
-        if (uid && stored?.uid === uid && Array.isArray(stored.logs)) return stored.logs.slice(0, 30).map(safeRecord).filter(Boolean);
+        if (uid && stored?.uid === uid && Array.isArray(stored.logs)) return stored.logs.slice(0, 30).map(item => safeRecord(item, true)).filter(Boolean);
     } catch {}
     return [];
 }
@@ -41,7 +41,7 @@ export function sessionDiagnostics(uid) {
     const seconds = () => Math.min(604800, Math.max(0, now() - started));
     function save() {
         savedAt = seconds();
-        const log = safeRecord({ at: started, duration: savedAt, events });
+        const log = safeRecord({ at: started, duration: savedAt, events }, true);
         if (log && uid) {
             try { sessionStorage.setItem(storageKey, JSON.stringify({ uid, logs: [log, ...older] })); } catch {}
         }
@@ -79,10 +79,11 @@ export async function openFeedback(state, ui, logs, destination = "/new", manual
     if (busy) return;
     const user = state.user?.user_id;
     if (!user || !state.wsToken) {
+        if (logs.length) return ui.showToast(t("feedback_failed"));
         location.assign(site + destination);
         return;
     }
-    const safe = logs.map(safeRecord);
+    const safe = logs.map(item => safeRecord(item));
     if (safe.includes(null) || safe.length > 6) return ui.showToast(t("feedback_limit"));
     busy = true;
     const popup = manual ? null : window.open("about:blank", "_blank");
@@ -133,6 +134,11 @@ export function feedbackDialog(state, ui) {
         recent.className = "win-btn";
         recent.textContent = t("feedback_latest");
         recent.onclick = () => { ui.closeDialog(); send([available[0]]); };
+        const supplement = document.createElement("button");
+        supplement.className = "win-btn hidden";
+        supplement.type = "button";
+        supplement.textContent = t("feedback_append");
+        supplement.onclick = () => { ui.closeDialog(); send([...selected], "/mine"); };
         const list = document.createElement("div");
         list.className = "feedback-logs";
         for (const log of available) {
@@ -145,16 +151,17 @@ export function feedbackDialog(state, ui) {
                     ui.showToast(t("feedback_limit"));
                 } else if (check.checked) selected.add(log);
                 else selected.delete(log);
+                supplement.classList.toggle("hidden", selected.size === 0);
             };
             const date = new Date(log.at * 1000).toLocaleString();
             row.append(check, document.createTextNode(t("feedback_record", { date, seconds: log.duration })));
             list.append(row);
         }
-        body.append(recent, list);
+        body.append(recent, list, supplement);
     }
     ui.openDialog({ title: t("feedback_title"), bodyNode: body, actions: [
         { label: t("btn_cancel") },
-        { label: t("feedback_view"), onClick: () => send([], "/") },
+        { label: t("feedback_view"), onClick: () => send([], "/mine") },
         { label: t("feedback_new"), className: "win-btn accent", onClick: () => send([...selected]) }
     ] });
 }
