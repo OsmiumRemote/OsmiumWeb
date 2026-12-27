@@ -8,6 +8,7 @@ const QR_COOKIE = "osmium_web_qr";
 const QR_SETUP_COOKIE = "osmium_web_qr_setup";
 const QR_SETUP_MAX_AGE_SEC = 90;
 const TWO_FA_COOKIE = "osmium_web_2fa";
+const PASSKEY_COOKIE = "__Host-osmium_web_passkey";
 const RECOVERY_COOKIE = "osmium_web_rec";
 const SESSION_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 const DEVICE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
@@ -394,6 +395,102 @@ function appendWebModeToCaptchaUrl(rawUrl) {
     }
 }
 
+function desktopBrowser(request) {
+    const ua = request.headers.get("User-Agent") || "";
+    return request.headers.get("Sec-CH-UA-Mobile") !== "?1" &&
+        !/android|iphone|ipad|ipod|mobile|harmonyos|openharmony|tablet|windows phone/i.test(ua) &&
+        /windows nt|macintosh|x11|linux|cros/i.test(ua);
+}
+
+async function requireSecondFactor(env, request, signalingOrigin, secure, deviceId, data, cookies = []) {
+    const ttl = Math.max(1, Math.min(300, Number(data.expires_in || 300)));
+    const sealed = await sealCookie(env, TWO_FA_COOKIE, {
+        twoFaToken: data.two_fa_token, deviceId, desktop: desktopBrowser(request), exp: Date.now() + ttl * 1000
+    });
+    if (!sealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin);
+    return jsonResponse({ ok: true, code: 102, data: { state: "two_fa_required", expires_in: ttl } }, 200,
+        signalingOrigin, [...cookies, formatSetCookie(TWO_FA_COOKIE, sealed, ttl, secure)]);
+}
+
+async function handleLoginFactor(request, env, url, cookies, origin, agreements) {
+    const path = url.pathname.slice("/web-api/".length);
+    const account = path.startsWith("account/");
+    const phone = path.startsWith("auth/login/2fa/phone/");
+    const action = path.split("/").at(-1);
+    const responseCookies = [];
+    const send = (body, status = 200) => jsonResponse(body, status, origin, responseCookies);
+    if (url.protocol !== "https:" || !["https://web.osmium.org.cn", "https://web.osmium.fufu.skin"].includes(url.origin)) {
+        return send({ ok: false, code: 2001 }, 403);
+    }
+    const body = await readJsonPayload(request, 16384);
+    if (!body) return send({ ok: false, code: 1001 }, 400);
+    const headers = { "Content-Type": "application/json", ...agreements, "X-Osmium-Passkey-Origin": url.origin };
+    let deviceId;
+    let payload;
+    if (account) {
+        const active = await resolveActiveSession(env, cookies, origin, true, false);
+        if (!active.ok) return send({ ok: false, code: 2001 }, 401);
+        if (active.rotatedCookie) responseCookies.push(active.rotatedCookie);
+        if (!timingSafeEqual(request.headers.get("X-CSRF-Token") || "", active.sess.csrfToken)) {
+            return send({ ok: false, code: 2001 }, 403);
+        }
+        headers["X-LToken"] = active.ltoken;
+        deviceId = active.sess.deviceId;
+        payload = action === "options" ? { name: body.name, password: body.password, code: body.code, kind: "webauthn" } : body;
+    } else if (phone) {
+        const session = await openCookie(env, TWO_FA_COOKIE, cookies[TWO_FA_COOKIE]);
+        if (!session?.twoFaToken) return send({ ok: false, code: 3020 }, 410);
+        if (!session.desktop || !desktopBrowser(request)) return send({ ok: false, code: 2001 }, 403);
+        deviceId = session.deviceId;
+        headers["X-Osmium-Web-Device"] = "desktop";
+        payload = { device_id: deviceId, two_fa_token: session.twoFaToken, request_id: body.request_id };
+    } else {
+        const device = await ensureDeviceId(env, cookies, true);
+        if (device.setCookie) responseCookies.push(device.setCookie);
+        deviceId = device.deviceId;
+        payload = action === "options" ? {
+            kind: "webauthn", device_id: deviceId, device_name: "Osmium Web", os_version: "Web"
+        } : body;
+    }
+    if (!phone && (action === "verify" || action === "register")) {
+        const pending = await openCookie(env, PASSKEY_COOKIE, cookies[PASSKEY_COOKIE]);
+        if (!pending || pending.deviceId !== deviceId || pending.account !== account ||
+            !timingSafeEqual(pending.challenge, String(body.challenge_id || ""))) {
+            return send({ ok: false, code: 2019 }, 410);
+        }
+        responseCookies.push(clearCookie(PASSKEY_COOKIE, true));
+    }
+    const result = await upstreamFetch(env, origin, "/api/" + path, { method: "POST", headers, body: JSON.stringify(payload) });
+    const data = result.json?.data;
+    if (!result.ok || !result.json?.ok || !data) {
+        return send({ ok: false, code: result.json?.code || 5001 }, result.status >= 400 ? result.status : 502);
+    }
+    if (action === "options" && !phone) {
+        if (data.origin !== url.origin || data.rp_id !== url.hostname || !data.challenge_id) {
+            return send({ ok: false, code: 2019 }, 403);
+        }
+        const sealed = await sealCookie(env, PASSKEY_COOKIE, {
+            account, deviceId, challenge: data.challenge_id, exp: Date.now() + 120000
+        });
+        if (!sealed) return send({ ok: false, code: 5001 }, 500);
+        responseCookies.push(formatSetCookie(PASSKEY_COOKIE, sealed, 120, true));
+    }
+    if (!account && result.json.code === 102 && data.two_fa_token) {
+        return requireSecondFactor(env, request, origin, true, deviceId, data, responseCookies);
+    }
+    if (!account && data.stoken) {
+        const built = await createSessionFromUpstream(env, data, deviceId, true);
+        if (!built) return send({ ok: false, code: 5001 }, 500);
+        responseCookies.push(built.cookie, ...[TWO_FA_COOKIE, QR_COOKIE, CHALLENGE_COOKIE, OAUTH_COOKIE].map(name => clearCookie(name, true)));
+        return send({ ok: true, code: 0, data: {
+            user: built.user, csrfToken: built.csrfToken, wsToken: built.wsToken, wsExpiresIn: built.wsExpiresIn,
+            deviceId: built.deviceId, signalingUrl: getSignalOrigin(origin)
+        } });
+    }
+    if (data.two_fa_token || data.stoken || data.ltoken) return send({ ok: false, code: 5001 }, 502);
+    return send({ ok: true, code: 0, data });
+}
+
 async function handleWebApi(request, env, url) {
     const signalingOrigin = getSignalingOrigin(env);
     const isSecure = url.protocol === "https:";
@@ -425,12 +522,20 @@ async function handleWebApi(request, env, url) {
 
     const cookies = parseCookies(request);
     const agreementHeaders = {};
-    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
+    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
         for (const name of ["X-Osmium-Terms", "X-Osmium-Privacy"]) {
             const value = request.headers.get(name);
             if (!/^[0-9a-f]{64}$/.test(value || ""))
                 return jsonResponse({ ok: false, code: 1016 }, 428, signalingOrigin);
             agreementHeaders[name] = value;
+        }
+    }
+
+    if (method === "POST" && /^\/web-api\/(?:auth\/login\/(?:passkey\/(?:options|verify)|2fa\/phone\/(?:options|request|status|cancel))|account\/(?:passkeys\/(?:list|options|register|remove)|2fa\/phone\/(?:status|disable)))$/.test(pathname)) {
+        try {
+            return await handleLoginFactor(request, env, url, cookies, signalingOrigin, agreementHeaders);
+        } catch {
+            return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin);
         }
     }
 
@@ -445,6 +550,7 @@ async function handleWebApi(request, env, url) {
                 ok: true,
                 code: 0,
                 data: {
+                    passkeys: isSecure,
                     google: Boolean(data.google),
                     github: Boolean(data.github),
                     microsoft: Boolean(data.microsoft),
@@ -481,6 +587,9 @@ async function handleWebApi(request, env, url) {
                     os_version: "Web"
                 })
             });
+            if (res.json?.code === 102 && res.json?.data?.two_fa_token) {
+                return requireSecondFactor(env, request, signalingOrigin, isSecure, dev.deviceId, res.json.data, setCookies);
+            }
             if (res.status === 202 && res.json?.data?.challenge_id && res.json?.data?.challenge_secret) {
                 const ch = res.json.data;
                 const chSealed = await sealCookie(env, CHALLENGE_COOKIE, {
@@ -835,7 +944,7 @@ async function handleWebApi(request, env, url) {
             if (res.json?.code === 102 && res.json?.data?.two_fa_token) {
                 const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
                 const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token),
+                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
                     deviceId: ch.deviceId,
                     exp: Date.now() + ttlSec * 1000
                 });
@@ -1039,7 +1148,7 @@ async function handleWebApi(request, env, url) {
             ) {
                 const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
                 const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token),
+                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
                     deviceId: oa.deviceId,
                     exp: Date.now() + ttlSec * 1000
                 });
@@ -1312,7 +1421,7 @@ async function handleWebApi(request, env, url) {
             if ((res.status === 202 || res.json?.code === 102) && res.json?.data?.two_fa_token) {
                 const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
                 const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token),
+                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
                     deviceId: dev.deviceId,
                     exp: Date.now() + ttlSec * 1000
                 });
@@ -1396,6 +1505,7 @@ async function handleWebApi(request, env, url) {
             code: 0,
             data: {
                 user,
+                passkeys: isSecure,
                 csrfToken: active.sess.csrfToken,
                 wsToken,
                 wsExpiresIn,
@@ -1409,6 +1519,7 @@ async function handleWebApi(request, env, url) {
         const active = await resolveActiveSession(env, cookies, signalingOrigin, isSecure, false);
         const clearAll = [
             clearCookie(SESSION_COOKIE, isSecure),
+            clearCookie(PASSKEY_COOKIE, true),
             clearCookie(CHALLENGE_COOKIE, isSecure),
             clearCookie(OAUTH_COOKIE, isSecure),
             clearCookie(QR_COOKIE, isSecure),

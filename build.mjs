@@ -129,6 +129,7 @@ async function build() {
     fs.writeFileSync(path.join(DIST_DIR, "index.html"), finalHtml, "utf8");
 
     fs.copyFileSync(path.join(PUB_DIR, "logo.png"), path.join(DIST_DIR, "logo.png"));
+    fs.copyFileSync(path.join(PUB_DIR, "aliyun.png"), path.join(DIST_DIR, "aliyun.png"));
     fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(DIST_DIR, "LICENSE.txt"));
     fs.copyFileSync(path.join(ROOT, "NOTICE"), path.join(DIST_DIR, "NOTICE.txt"));
 

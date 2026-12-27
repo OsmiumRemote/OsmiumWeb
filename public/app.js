@@ -15,6 +15,7 @@ import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
 import { installFloatingKeyboard } from "./floating-keyboard.js";
 import { recordRecentVideoStats, summarizeRecentVideoStats } from "./diagnostic-stats.js";
 import { feedbackDialog, sessionDiagnostics, openFeedback, clearFeedback } from "./feedback.js";
+import { accountFactors } from "./account-factors.js";
 
 const feedbackUI = { openDialog, closeDialog, showToast, refreshSessionToken };
 
@@ -91,6 +92,10 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const factors = accountFactors({
+    state, apiRequest, enterAuthenticatedApp, enterTwoFaStep, mapApiError, openDialog, closeDialog,
+    setLoginFormDisabled, setLoginKeyError, setTwoFaError, showToast, stopAuthPolling
+});
 
 let floatingKeyboard = null;
 let selectedVirtualKeys = [];
@@ -431,6 +436,7 @@ function syncAgreements() {
     setLoginFormDisabled(state.authBusy);
     $("qr-consent").classList.toggle("hidden", accepted);
     if (!accepted) {
+        if (state.inTwoFa) factors.stop();
         stopWebQrLogin(true);
         $("qr-canvas").getContext("2d").clearRect(0, 0, 360, 360);
         $("qr-countdown").classList.add("hidden");
@@ -479,7 +485,7 @@ async function apiRequest(path, { method = "GET", body = null, csrf = false, qrC
     const headers = { Accept: "application/json" };
     const createQr = path === "/api/auth/qr/create";
     const needsAgreements = method === "POST" && (createQr ||
-        /^\/web-api\/auth\/(login(?:\/key|\/2fa\/verify)?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
+        /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
     const generation = state.agreementRequest;
     if (needsAgreements) {
         if (!agreementsAccepted()) {
@@ -538,6 +544,7 @@ function openDialog({ title, bodyNode, actions = [] }) {
 }
 
 function closeDialog() {
+    factors.close();
     closeComboPopup();
     $("modal-backdrop").classList.add("hidden");
 }
@@ -869,6 +876,7 @@ function setLoginFormDisabled(disabled) {
     $("btn-twofa-back").disabled = disabled;
     $("login-key-input").disabled = disabled;
     $("btn-loginkey-submit").disabled = locked;
+    $("btn-passkey-login").disabled = locked;
     $("recovery-lookup-email").disabled = disabled;
     $("recovery-confirm-email").disabled = disabled;
     $("recovery-otp").disabled = disabled;
@@ -889,6 +897,7 @@ function setLoginFormDisabled(disabled) {
 }
 
 function setAuthMode(mode) {
+    factors.stop();
     const next = mode === "key" ? "key" : "password";
     state.authMode = next;
     state.inTwoFa = false;
@@ -921,6 +930,7 @@ function enterTwoFaStep() {
     $("twofa-form").classList.remove("hidden");
     $("login-2fa-code").value = "";
     setLoginFormDisabled(false);
+    factors.ready();
     setTimeout(() => $("login-2fa-code").focus(), 40);
 }
 
@@ -1504,6 +1514,7 @@ async function loadAuthProviders() {
             return;
         }
         state.providersAvailable = true;
+        factors.enable(res.json.data?.passkeys);
         setLoginFormDisabled(false);
         const list = Array.isArray(res.json.data?.providers) ? res.json.data.providers : [];
         state.providers = list;
@@ -1619,6 +1630,10 @@ async function handleEmailLoginSubmit(e) {
         });
         if (res.status === 202 && res.json?.data?.captcha_url) {
             runAuthCaptchaChallenge(res.json.data.captcha_url, "login", null, res.json.data.challenge_id);
+            return;
+        }
+        if (res.ok && res.json?.code === 102) {
+            enterTwoFaStep();
             return;
         }
         if (res.ok && res.json?.ok && res.json?.data?.user) {
@@ -1920,6 +1935,8 @@ function showAuthView() {
 }
 
 function enterAuthenticatedApp(sessionPayload) {
+    factors.stop(false);
+    if (sessionPayload.passkeys !== undefined) factors.enable(sessionPayload.passkeys);
     state.agreementRequest++;
     state.agreements = null;
     stopAuthPolling();

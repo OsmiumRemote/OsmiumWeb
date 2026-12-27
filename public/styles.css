@@ -452,6 +452,29 @@ button, input, select, textarea {
     background: var(--win-accent);
 }
 
+.cloud-credit,.cloud-credit .provider {display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1.5}
+.cloud-credit {gap:.32em;font-size:inherit;color:inherit}
+.cloud-credit .provider {gap:.26em;color:inherit}
+.cloud-credit .lambda-mark {font:700 1.1em/1 "Segoe UI",Arial,sans-serif}
+.cloud-credit img {display:block;width:1.22em;height:auto;padding:0;margin:0;border:0;box-shadow:none;border-radius:0}
+footer.cloud-credit {flex:none;display:flex;font-size:12px;line-height:20px;color:var(--win-text-sec);padding:7px 8px max(8px,env(safe-area-inset-bottom))}
+.auth-view .cloud-credit {margin-top:16px}
+.win-shell .cloud-credit {background:var(--win-shell-bg)}
+.passkey-entry.win-btn {display:flex;align-items:center;gap:8px;justify-content:center;padding:10px}
+.passkey-fields,.factor-field,.phone-wait {display:flex;flex-direction:column;gap:12px;min-width:0}
+.passkey-fields {max-height:55dvh;overflow-y:auto;padding:2px}
+.passkey-fields small {display:block;color:var(--win-text-sec);line-height:1.5}
+.passkey-fields .ms-error:empty {display:none}
+.factor-field {gap:5px}
+.passkey-row {display:flex;align-items:center;justify-content:space-between;gap:14px;overflow-wrap:anywhere}
+.passkey-row .win-btn {flex:none}
+.phone-wait {align-items:center;text-align:center}
+#phone-match-code {font-size:30px;letter-spacing:.2em;line-height:1.6;font-variant-numeric:tabular-nums;padding-left:.2em}
+@media(max-width:620px) {
+    .auth-view .cloud-credit {margin:16px auto 32px}
+    footer.cloud-credit {font-size:11px}
+}
+
 .auth-2fa-header {
     display: flex;
     flex-direction: column;
