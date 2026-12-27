@@ -77,6 +77,7 @@ export function sessionDiagnostics(uid) {
 
 export async function openFeedback(state, ui, logs, destination = "/new", manual = false) {
     if (busy) return;
+    if (destination === "/suggest" && logs.length) return ui.showToast(t("feedback_failed"));
     const user = state.user?.user_id;
     if (!user || !state.wsToken) {
         if (logs.length) return ui.showToast(t("feedback_failed"));

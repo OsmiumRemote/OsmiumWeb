@@ -3288,6 +3288,7 @@ function bindGlobalUi() {
     };
 
     $("btn-feedback").onclick = () => feedbackDialog(state, feedbackUI);
+    $("btn-suggest").onclick = () => openFeedback(state, feedbackUI, [], "/suggest");
     $("btn-logout").onclick = () => {
         openDialog({
             title: t("btn_logout"),
