@@ -412,6 +412,20 @@ async function requireSecondFactor(env, request, signalingOrigin, secure, device
         signalingOrigin, [...cookies, formatSetCookie(TWO_FA_COOKIE, sealed, ttl, secure)]);
 }
 
+function loginEmailResponse(data, origin, cookies = []) {
+    if (data?.purpose !== "login_second_factor" || typeof data.masked_email !== "string" ||
+        !data.masked_email || data.masked_email.length > 254) {
+        return jsonResponse({ ok: false, code: 5001 }, 502, origin, cookies);
+    }
+    return jsonResponse({
+        ok: true, code: 0, data: {
+            state: "login_email_sent",
+            masked_email: data.masked_email,
+            retry_after: Math.min(300, Math.max(60, Number(data.retry_after) || 60))
+        }
+    }, 200, origin, cookies);
+}
+
 async function handleLoginFactor(request, env, url, cookies, origin, agreements) {
     const path = url.pathname.slice("/web-api/".length);
     const account = path.startsWith("account/");
@@ -439,7 +453,10 @@ async function handleLoginFactor(request, env, url, cookies, origin, agreements)
         payload = action === "options" ? { name: body.name, password: body.password, code: body.code, kind: "webauthn" } : body;
     } else if (phone) {
         const session = await openCookie(env, TWO_FA_COOKIE, cookies[TWO_FA_COOKIE]);
-        if (!session?.twoFaToken) return send({ ok: false, code: 3020 }, 410);
+        const device = await openCookie(env, DEVICE_COOKIE, cookies[DEVICE_COOKIE]);
+        if (!session?.twoFaToken || !device?.deviceId || session.deviceId !== device.deviceId) {
+            return send({ ok: false, code: 3020 }, 410);
+        }
         if (!session.desktop || !desktopBrowser(request)) return send({ ok: false, code: 2001 }, 403);
         deviceId = session.deviceId;
         headers["X-Osmium-Web-Device"] = "desktop";
@@ -522,7 +539,7 @@ async function handleWebApi(request, env, url) {
 
     const cookies = parseCookies(request);
     const agreementHeaders = {};
-    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
+    if (method === "POST" && /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|email\/send-code|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(pathname)) {
         for (const name of ["X-Osmium-Terms", "X-Osmium-Privacy"]) {
             const value = request.headers.get(name);
             if (!/^[0-9a-f]{64}$/.test(value || ""))
@@ -551,6 +568,7 @@ async function handleWebApi(request, env, url) {
                 code: 0,
                 data: {
                     passkeys: isSecure,
+                    email_factor: isSecure,
                     google: Boolean(data.google),
                     github: Boolean(data.github),
                     microsoft: Boolean(data.microsoft),
@@ -638,25 +656,34 @@ async function handleWebApi(request, env, url) {
         }
     }
 
-    if (pathname === "/web-api/auth/login/2fa/verify" && method === "POST") {
+    const sendLoginEmail = pathname === "/web-api/auth/login/2fa/email/send-code";
+    if ((sendLoginEmail || pathname === "/web-api/auth/login/2fa/verify") && method === "POST") {
         const twoFa = await openCookie(env, TWO_FA_COOKIE, cookies[TWO_FA_COOKIE]);
-        if (!twoFa || !twoFa.twoFaToken) {
+        const device = await openCookie(env, DEVICE_COOKIE, cookies[DEVICE_COOKIE]);
+        if (!twoFa?.twoFaToken || !device?.deviceId || device.deviceId !== twoFa.deviceId) {
             return jsonResponse({ ok: false, code: 3020 }, 410, signalingOrigin, [clearCookie(TWO_FA_COOKIE, isSecure)]);
         }
-        const body = await readJsonPayload(request, 4096);
-        if (!body) return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
-        const code = typeof body.code === "string" ? body.code.replace(/\s+/g, "") : "";
-        if (!/^\d{6}$/.test(code)) {
-            return jsonResponse({ ok: false, code: 1006 }, 400, signalingOrigin);
+        const body = await readJsonPayload(request, 1024);
+        const fields = sendLoginEmail ? [] : ["code", "factor"];
+        if (!body || Object.keys(body).some(k => !fields.includes(k)) ||
+            (body.factor !== undefined && body.factor !== "email" && body.factor !== "totp")) {
+            return jsonResponse({ ok: false, code: 1001 }, 400, signalingOrigin);
+        }
+        const email = body.factor === "email";
+        if ((sendLoginEmail || email) && !isSecure) return jsonResponse({ ok: false, code: 2001 }, 403, signalingOrigin);
+        const payload = { two_fa_token: twoFa.twoFaToken };
+        if (!sendLoginEmail) {
+            const code = typeof body.code === "string" ? body.code.trim() : "";
+            if (!/^\d{6}$/.test(code)) return jsonResponse({ ok: false, code: 1006 }, 400, signalingOrigin);
+            payload.code = code;
+            if (email) payload.factor = "email";
         }
         try {
-            const res = await upstreamFetch(env, signalingOrigin, "/api/auth/login/2fa/verify", {
+            const endpoint = sendLoginEmail ? "/api/auth/login/2fa/email/send-code" : "/api/auth/login/2fa/verify";
+            const res = await upstreamFetch(env, signalingOrigin, endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", ...agreementHeaders },
-                body: JSON.stringify({
-                    two_fa_token: twoFa.twoFaToken,
-                    code
-                })
+                body: JSON.stringify(payload)
             });
             if (res.status === 202 && res.json?.data?.challenge_id && res.json?.data?.challenge_secret) {
                 const ch = res.json.data;
@@ -664,8 +691,9 @@ async function handleWebApi(request, env, url) {
                     challengeId: String(ch.challenge_id),
                     challengeSecret: String(ch.challenge_secret),
                     deviceId: twoFa.deviceId,
-                    kind: "login_2fa",
-                    exp: Date.now() + PENDING_MAX_AGE_SEC * 1000
+                    kind: sendLoginEmail ? "login_2fa_email" : "login_2fa",
+                    twoFaToken: twoFa.twoFaToken,
+                    exp: Math.min(twoFa.exp, Date.now() + PENDING_MAX_AGE_SEC * 1000)
                 });
                 if (!chSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin);
                 return jsonResponse({
@@ -678,6 +706,7 @@ async function handleWebApi(request, env, url) {
                     }
                 }, 202, signalingOrigin, [formatSetCookie(CHALLENGE_COOKIE, chSealed, PENDING_MAX_AGE_SEC, isSecure)]);
             }
+            if (sendLoginEmail && res.ok && res.json?.ok) return loginEmailResponse(res.json.data, signalingOrigin);
             if (res.ok && res.json?.ok && res.json?.data?.stoken) {
                 const built = await createSessionFromUpstream(env, res.json.data, twoFa.deviceId, isSecure);
                 if (!built) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin);
@@ -699,13 +728,9 @@ async function handleWebApi(request, env, url) {
                     clearCookie(CHALLENGE_COOKIE, isSecure)
                 ]);
             }
-            const errCode = res.json?.code || 3019;
+            const errCode = res.json?.code || (sendLoginEmail ? 5001 : 3019);
             const outCookies = errCode === 3020 || res.status === 410 ? [clearCookie(TWO_FA_COOKIE, isSecure)] : [];
-            return jsonResponse({
-                ok: false,
-                code: errCode,
-                data: res.json?.data
-            }, res.status || 400, signalingOrigin, outCookies);
+            return jsonResponse({ ok: false, code: errCode }, res.status || 400, signalingOrigin, outCookies);
         } catch {
             return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin);
         }
@@ -731,6 +756,9 @@ async function handleWebApi(request, env, url) {
                     os_version: "Web"
                 })
             });
+            if (res.json?.code === 102 && res.json?.data?.two_fa_token) {
+                return requireSecondFactor(env, request, signalingOrigin, isSecure, dev.deviceId, res.json.data, setCookies);
+            }
             if (res.status === 202 && res.json?.data?.challenge_id && res.json?.data?.challenge_secret) {
                 const ch = res.json.data;
                 const chSealed = await sealCookie(env, CHALLENGE_COOKIE, {
@@ -771,8 +799,7 @@ async function handleWebApi(request, env, url) {
             }
             return jsonResponse({
                 ok: false,
-                code: res.json?.code || 2019,
-                data: res.json?.data
+                code: res.json?.code || 2019
             }, res.status || 400, signalingOrigin, setCookies);
         } catch {
             return jsonResponse({ ok: false, code: 5001 }, 502, signalingOrigin, setCookies);
@@ -927,6 +954,16 @@ async function handleWebApi(request, env, url) {
         if (!ch || !ch.challengeId || !ch.challengeSecret) {
             return jsonResponse({ ok: false, code: 3001 }, 410, signalingOrigin, [clearCookie(CHALLENGE_COOKIE, isSecure)]);
         }
+        const expectedChallenge = url.searchParams.get("challenge_id");
+        if (expectedChallenge && expectedChallenge !== ch.challengeId) {
+            return jsonResponse({ ok: false, code: 3001 }, 409, signalingOrigin);
+        }
+        if (ch.kind === "login_2fa" || ch.kind === "login_2fa_email") {
+            const session = await openCookie(env, TWO_FA_COOKIE, cookies[TWO_FA_COOKIE]);
+            if (!session || ch.deviceId !== session.deviceId || !timingSafeEqual(ch.twoFaToken, session.twoFaToken)) {
+                return jsonResponse({ ok: false, code: 3020 }, 410, signalingOrigin, [clearCookie(CHALLENGE_COOKIE, isSecure)]);
+            }
+        }
         try {
             const res = await upstreamFetch(
                 env,
@@ -941,22 +978,11 @@ async function handleWebApi(request, env, url) {
                 return jsonResponse({ ok: true, code: 101, data: { state: "pending" } }, 200, signalingOrigin);
             }
             const clearCh = clearCookie(CHALLENGE_COOKIE, isSecure);
+            if (ch.kind === "login_2fa_email" && res.ok && res.json?.ok) {
+                return loginEmailResponse(res.json.data, signalingOrigin, [clearCh]);
+            }
             if (res.json?.code === 102 && res.json?.data?.two_fa_token) {
-                const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
-                const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
-                    deviceId: ch.deviceId,
-                    exp: Date.now() + ttlSec * 1000
-                });
-                if (!twoFaSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin, [clearCh]);
-                return jsonResponse({
-                    ok: true,
-                    code: 102,
-                    data: {
-                        state: "two_fa_required",
-                        expires_in: ttlSec
-                    }
-                }, 200, signalingOrigin, [clearCh, formatSetCookie(TWO_FA_COOKIE, twoFaSealed, ttlSec, isSecure)]);
+                return requireSecondFactor(env, request, signalingOrigin, isSecure, ch.deviceId, res.json.data, [clearCh]);
             }
             if (ch.kind === "recovery_otp" && res.ok && res.json?.ok) {
                 return jsonResponse({
@@ -1146,21 +1172,7 @@ async function handleWebApi(request, env, url) {
                 (res.json?.code === 102 || res.json?.data?.state === "two_fa_required") &&
                 res.json?.data?.two_fa_token
             ) {
-                const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
-                const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
-                    deviceId: oa.deviceId,
-                    exp: Date.now() + ttlSec * 1000
-                });
-                if (!twoFaSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin, [clearOa]);
-                return jsonResponse({
-                    ok: true,
-                    code: 102,
-                    data: {
-                        state: "two_fa_required",
-                        expires_in: ttlSec
-                    }
-                }, 200, signalingOrigin, [clearOa, formatSetCookie(TWO_FA_COOKIE, twoFaSealed, ttlSec, isSecure)]);
+                return requireSecondFactor(env, request, signalingOrigin, isSecure, oa.deviceId, res.json.data, [clearOa]);
             }
             if (res.ok && res.json?.ok && res.json?.data?.state === "completed" && res.json?.data?.session?.stoken) {
                 const built = await createSessionFromUpstream(env, res.json.data.session, oa.deviceId, isSecure);
@@ -1418,24 +1430,9 @@ async function handleWebApi(request, env, url) {
                     os_version: "Web"
                 })
             });
-            if ((res.status === 202 || res.json?.code === 102) && res.json?.data?.two_fa_token) {
-                const ttlSec = Math.max(60, Number(res.json.data.expires_in || 300));
-                const twoFaSealed = await sealCookie(env, TWO_FA_COOKIE, {
-                    twoFaToken: String(res.json.data.two_fa_token), desktop: desktopBrowser(request),
-                    deviceId: dev.deviceId,
-                    exp: Date.now() + ttlSec * 1000
-                });
-                if (!twoFaSealed) return jsonResponse({ ok: false, code: 5001 }, 500, signalingOrigin, setCookies);
-                setCookies.push(
-                    clearCookie(RECOVERY_COOKIE, isSecure),
-                    clearCookie(CHALLENGE_COOKIE, isSecure),
-                    formatSetCookie(TWO_FA_COOKIE, twoFaSealed, ttlSec, isSecure)
-                );
-                return jsonResponse({
-                    ok: true,
-                    code: 102,
-                    data: { state: "two_fa_required", expires_in: ttlSec }
-                }, 200, signalingOrigin, setCookies);
+            if (res.json?.code === 102 && res.json?.data?.two_fa_token) {
+                return requireSecondFactor(env, request, signalingOrigin, isSecure, dev.deviceId, res.json.data,
+                    [...setCookies, clearCookie(RECOVERY_COOKIE, isSecure), clearCookie(CHALLENGE_COOKIE, isSecure)]);
             }
             if (res.ok && res.json?.ok && res.json?.data?.stoken) {
                 const built = await createSessionFromUpstream(env, res.json.data, dev.deviceId, isSecure);

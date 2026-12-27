@@ -6,7 +6,7 @@
 <meta id="meta-theme-color" name="theme-color" content="#ffffff">
 <link rel="icon" type="image/png" href="/logo.png">
 <title>Osmium Web</title>
-<link rel="stylesheet" href="/styles.css?v=20261125b">
+<link rel="stylesheet" href="/styles.css?v=20261227f">
 </head>
 <body>
 <div id="boot-screen" class="boot-screen">
@@ -93,18 +93,22 @@
         <form id="twofa-form" class="ms-form hidden" autocomplete="off" novalidate>
           <div class="auth-2fa-header">
             <div class="auth-2fa-title" data-i18n="twofa_title">两步验证</div>
-            <div data-totp class="auth-2fa-desc" data-i18n="twofa_desc">请输入身份验证器中的6位动态验证码</div>
+            <div data-totp id="twofa-instructions" class="auth-2fa-desc" role="status" data-i18n="twofa_desc">请输入身份验证器中的6位动态验证码</div>
           </div>
           <div data-totp class="ms-input-group">
             <input id="login-2fa-code" class="ms-input auth-2fa-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" data-i18n-placeholder="ph_twofa_code" data-i18n-aria="ph_twofa_code" placeholder="6位验证码" aria-label="6位验证码">
           </div>
           <div id="twofa-error" class="ms-error hidden" role="alert"></div>
           <button id="btn-twofa-submit" data-totp type="submit" class="ms-primary-btn" data-i18n="btn_twofa_verify">验证并登录</button>
+          <div data-totp class="factor-methods">
+            <button type="button" id="btn-email-factor" class="win-btn hidden" data-i18n="factor_email_send">发送邮箱验证码</button>
+            <button type="button" id="btn-switch-factor" class="auth-link-btn hidden" data-i18n="factor_totp">使用身份验证器</button>
+          </div>
           <button id="btn-phone-request" type="button" class="win-btn hidden" data-i18n="phone_request">使用手机确认</button>
           <div id="phone-wait" class="phone-wait hidden" role="status">
             <div class="auth-2fa-desc" data-i18n="phone_explain">打开已配对手机上的Osmium，输入下方数字并确认登录。</div>
             <strong id="phone-match-code" dir="ltr"></strong>
-            <button id="btn-phone-cancel" type="button" class="auth-link-btn" data-i18n="phone_fallback">改用身份验证器</button>
+            <button id="btn-phone-cancel" type="button" class="auth-link-btn" data-i18n="phone_fallback">返回验证码验证</button>
           </div>
           <button id="btn-twofa-back" type="button" class="auth-link-btn" data-i18n="btn_twofa_back">返回密码登录</button>
         </form>
@@ -636,6 +640,6 @@
 
 <div id="toast" class="win-toast hidden" role="status" aria-live="polite"></div>
 
-<script type="module" src="/app.js?v=20261125b"></script>
+<script type="module" src="/app.js?v=20261227f"></script>
 </body>
 </html>

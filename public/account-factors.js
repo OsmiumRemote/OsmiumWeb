@@ -72,6 +72,13 @@ function problem(error) {
 export function accountFactors(ui) {
     let generation = 0;
     let enabled = false;
+    let emailEnabled = false;
+    let emailSelected = false;
+    let emailDestination = "";
+    let emailTimer;
+    let emailGeneration = 0;
+    let retryAt = 0;
+    let phoneLocked = false;
     let phone = null;
     let timer;
     let signing;
@@ -85,6 +92,74 @@ export function accountFactors(ui) {
     };
     const phoneLogin = (action, data) => send("auth/login/2fa/phone/" + action, data);
     const keyAccount = (action, data, signal) => send("account/passkeys/" + action, data, signal);
+    function renderEmail() {
+        const button = byId("btn-email-factor");
+        const toggle = byId("btn-switch-factor");
+        const wait = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+        const locked = ui.state.authBusy || phoneLocked || !ui.agreementsAccepted();
+        button.classList.toggle("hidden", !emailEnabled);
+        button.disabled = locked || wait > 0;
+        button.textContent = t(emailDestination ? "factor_email_resend" : "factor_email_send") + (wait ? ` (${wait}s)` : "");
+        toggle.classList.toggle("hidden", !emailEnabled || !emailDestination);
+        toggle.disabled = locked;
+        toggle.textContent = t(emailSelected ? "factor_totp" : "factor_email_existing");
+        const instruction = emailSelected ? t("rec_sent_hint", { masked: emailDestination }) : t("twofa_desc");
+        if (byId("twofa-instructions").textContent !== instruction) byId("twofa-instructions").textContent = instruction;
+        if (!wait) clearInterval(emailTimer);
+    }
+    function resetEmail() {
+        emailGeneration++;
+        clearInterval(emailTimer);
+        retryAt = 0;
+        emailSelected = false;
+        emailDestination = "";
+        renderEmail();
+    }
+    function selectEmail(value) {
+        emailSelected = value;
+        ui.setTwoFaError("");
+        byId("login-2fa-code").value = "";
+        renderEmail();
+        byId("login-2fa-code").focus();
+    }
+    function emailSent(data) {
+        if (!ui.state.inTwoFa || !emailEnabled || !data?.masked_email || data.state !== "login_email_sent") return;
+        clearInterval(emailTimer);
+        emailDestination = data.masked_email;
+        retryAt = Date.now() + Math.min(300, Math.max(60, Number(data.retry_after) || 60)) * 1000;
+        emailTimer = setInterval(renderEmail, 1000);
+        selectEmail(true);
+    }
+    async function requestEmail() {
+        if (!emailEnabled || phoneLocked || !ui.state.inTwoFa || !ui.agreementsAccepted() ||
+            ui.state.authBusy || Date.now() < retryAt) return;
+        ui.setTwoFaError("");
+        ui.stopAuthPolling();
+        ui.setLoginFormDisabled(true);
+        const current = ++emailGeneration;
+        try {
+            const response = await ui.apiRequest("/web-api/auth/login/2fa/email/send-code", { method: "POST", body: {} });
+            if (current !== emailGeneration || !ui.state.inTwoFa) return;
+            const data = response.json?.data;
+            if (response.status === 202 && data?.captcha_url) {
+                ui.runAuthCaptchaChallenge(data.captcha_url, "login_2fa_email", null, data.challenge_id);
+                return;
+            }
+            ui.setLoginFormDisabled(false);
+            if (response.ok && data?.state === "login_email_sent") {
+                emailSent(data);
+            } else if (response.json?.code === 3020 || response.status === 410) {
+                ui.exitTwoFaStep();
+                ui.setAuthError(ui.mapApiError(3020));
+            } else {
+                ui.setTwoFaError(ui.mapApiError(response.json?.code));
+            }
+        } catch {
+            if (current !== emailGeneration || !ui.state.inTwoFa) return;
+            ui.setLoginFormDisabled(false);
+            ui.setTwoFaError(t("err_network"));
+        }
+    }
     function stop(sendCancel = true) {
         generation++;
         signing?.abort();
@@ -92,10 +167,14 @@ export function accountFactors(ui) {
         clearTimeout(timer);
         if (phone && sendCancel) phoneLogin("cancel", { request_id: phone.request_id }).catch(() => {});
         phone = null;
+        if (phoneLocked) {
+            phoneLocked = false;
+            ui.setLoginFormDisabled(false);
+        }
         byId("phone-match-code").textContent = "";
         byId("phone-wait").classList.add("hidden");
         byId("btn-phone-request").classList.add("hidden");
-        byId("btn-phone-request").disabled = false;
+        byId("btn-phone-request").disabled = ui.state.authBusy || !ui.agreementsAccepted();
         for (const node of byId("twofa-form").querySelectorAll("[data-totp]")) node.classList.remove("hidden");
     }
     function ready() {
@@ -107,7 +186,9 @@ export function accountFactors(ui) {
         }).catch(() => {});
     }
     async function requestPhone() {
-        if (phone || ui.state.authBusy || !ui.state.inTwoFa) return;
+        if (phone || phoneLocked || ui.state.authBusy || !ui.state.inTwoFa || !ui.agreementsAccepted()) return;
+        phoneLocked = true;
+        ui.setLoginFormDisabled(true);
         ui.setTwoFaError("");
         const current = ++generation;
         byId("btn-phone-request").disabled = true;
@@ -280,20 +361,28 @@ export function accountFactors(ui) {
         finally { trigger.disabled = false; }
     }
 
+    byId("btn-email-factor").onclick = requestEmail;
+    byId("btn-switch-factor").onclick = () => {
+        if (emailDestination && !ui.state.authBusy && !phoneLocked && ui.state.inTwoFa) selectEmail(!emailSelected);
+    };
     byId("btn-phone-request").onclick = requestPhone;
-    byId("btn-phone-cancel").onclick = () => { stop(); byId("login-2fa-code").focus(); };
+    byId("btn-phone-cancel").onclick = () => { ready(); byId("login-2fa-code").focus(); };
     byId("btn-passkey-login").onclick = signIn;
     byId("btn-passkey-manage").onclick = manage;
-    window.addEventListener("pagehide", () => { stop(); close(); });
+    window.addEventListener("pagehide", () => { stop(); resetEmail(); close(); });
     function close() {
         managing?.abort();
         managing = null;
     }
-    function enable(value) {
+    function enable(value, email) {
         enabled = value === true;
+        if (email !== undefined) {
+            emailEnabled = email === true && window.isSecureContext;
+            resetEmail();
+        }
         for (const id of ["btn-passkey-login", "passkey-split", "passkey-account", "passkey-line"]) {
             byId(id).classList.toggle("hidden", !enabled);
         }
     }
-    return { ready, stop, close, enable };
+    return { ready, stop, close, enable, renderEmail, resetEmail, emailSent, usingEmail: () => emailSelected };
 }

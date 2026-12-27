@@ -475,6 +475,10 @@ footer.cloud-credit {flex:none;display:flex;font-size:12px;line-height:20px;colo
     footer.cloud-credit {font-size:11px}
 }
 
+.factor-methods { display: flex; flex-direction: column; gap: 10px; }
+.factor-methods:has(> button:first-child.hidden) { display: none; }
+#twofa-instructions { overflow-wrap: anywhere; }
+
 .auth-2fa-header {
     display: flex;
     flex-direction: column;

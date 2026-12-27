@@ -94,7 +94,8 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const factors = accountFactors({
     state, apiRequest, enterAuthenticatedApp, enterTwoFaStep, mapApiError, openDialog, closeDialog,
-    setLoginFormDisabled, setLoginKeyError, setTwoFaError, showToast, stopAuthPolling
+    setLoginFormDisabled, setLoginKeyError, setTwoFaError, showToast, stopAuthPolling,
+    agreementsAccepted, exitTwoFaStep, runAuthCaptchaChallenge, setAuthError
 });
 
 let floatingKeyboard = null;
@@ -321,6 +322,7 @@ function renderOAuthButtons() {
 function applyLanguage(pref) {
     setLocale(pref);
     applyI18nToDom();
+    factors.renderEmail();
     const authLangBtn = $("btn-auth-lang");
     if (authLangBtn) {
         authLangBtn.textContent = getLocale() === "en-US" ? "简体中文" : "English";
@@ -485,7 +487,7 @@ async function apiRequest(path, { method = "GET", body = null, csrf = false, qrC
     const headers = { Accept: "application/json" };
     const createQr = path === "/api/auth/qr/create";
     const needsAgreements = method === "POST" && (createQr ||
-        /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
+        /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|email\/send-code|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
     const generation = state.agreementRequest;
     if (needsAgreements) {
         if (!agreementsAccepted()) {
@@ -505,7 +507,8 @@ async function apiRequest(path, { method = "GET", body = null, csrf = false, qrC
         method,
         signal,
         credentials: createQr ? "omit" : "same-origin",
-        redirect: createQr ? "error" : "follow",
+        redirect: createQr || needsAgreements || path.startsWith("/web-api/account/passkeys/") ||
+            path.startsWith("/web-api/account/2fa/") ? "error" : "follow",
         headers,
         body: body !== null ? JSON.stringify(body) : undefined
     });
@@ -874,6 +877,8 @@ function setLoginFormDisabled(disabled) {
     $("login-2fa-code").disabled = disabled;
     $("btn-twofa-submit").disabled = locked;
     $("btn-twofa-back").disabled = disabled;
+    $("btn-phone-request").disabled = locked;
+    factors.renderEmail();
     $("login-key-input").disabled = disabled;
     $("btn-loginkey-submit").disabled = locked;
     $("btn-passkey-login").disabled = locked;
@@ -898,6 +903,7 @@ function setLoginFormDisabled(disabled) {
 
 function setAuthMode(mode) {
     factors.stop();
+    factors.resetEmail();
     const next = mode === "key" ? "key" : "password";
     state.authMode = next;
     state.inTwoFa = false;
@@ -918,6 +924,9 @@ function setAuthMode(mode) {
 }
 
 function enterTwoFaStep() {
+    factors.resetEmail();
+    $("login-password").value = "";
+    $("login-key-input").value = "";
     state.inTwoFa = true;
     state.inRecovery = false;
     setAuthError("");
@@ -1350,7 +1359,13 @@ function handleChallengeTerminalStatus(st, kind, qrGen) {
             enterTwoFaStep();
             return true;
         }
-        if (d.state === "otp_sent") {
+        if (d.state === "login_email_sent" && kind === "login_2fa_email" && state.inTwoFa) {
+            stopAuthPolling();
+            setLoginFormDisabled(false);
+            factors.emailSent(d);
+            return true;
+        }
+        if (d.state === "otp_sent" && kind === "recovery_otp") {
             stopAuthPolling();
             setLoginFormDisabled(false);
             startRecoveryCooldown(60);
@@ -1376,12 +1391,12 @@ function handleChallengeTerminalStatus(st, kind, qrGen) {
     const msg = mapApiError(code);
     if (kind === "qr_create") {
         applyWebQrState("expired");
-    } else if (kind === "login_2fa") {
+    } else if (kind === "login_2fa" || kind === "login_2fa_email") {
         if (Number(code) === 3020) {
             exitTwoFaStep();
             setAuthError(msg);
         } else {
-            setTwoFaError(msg);
+            setTwoFaError(factors.usingEmail() && Number(code) === 3019 ? t("factor_email_invalid") : msg);
             $("login-2fa-code").focus();
         }
     } else if (kind === "login_key") {
@@ -1411,7 +1426,8 @@ async function pollAuthChallengeOnce(fromMessage = false) {
     state.authChallengeQueued = false;
     let shouldRequeue = false;
     try {
-        const st = await apiRequest("/web-api/auth/challenge/status");
+        const id = state.authChallengeId;
+        const st = await apiRequest("/web-api/auth/challenge/status" + (id ? "?challenge_id=" + encodeURIComponent(id) : ""));
         if (gen !== state.authChallengeGen || !state.authChallengeKind) return "stale";
         if (handleChallengeTerminalStatus(st, kind, qrGen)) return "terminal";
         shouldRequeue = state.authChallengeQueued && gen === state.authChallengeGen && Boolean(state.authChallengeKind);
@@ -1437,7 +1453,7 @@ function runAuthCaptchaChallenge(captchaUrl, kind, qrGen = null, challengeId = "
         if (kind === "qr_create") {
             applyWebQrState("expired");
             showToast(t("err_popup_blocked_captcha"));
-        } else if (kind === "login_2fa") {
+        } else if (kind === "login_2fa" || kind === "login_2fa_email") {
             setTwoFaError(t("err_popup_blocked_captcha"));
             setLoginFormDisabled(false);
         } else if (kind === "login_key") {
@@ -1464,7 +1480,7 @@ function runAuthCaptchaChallenge(captchaUrl, kind, qrGen = null, challengeId = "
                 setLoginFormDisabled(false);
                 if (kind === "qr_create") {
                     applyWebQrState("expired");
-                } else if (kind === "login_2fa") {
+                } else if (kind === "login_2fa" || kind === "login_2fa_email") {
                     setTwoFaError(t("err_captcha_closed"));
                 } else if (kind === "login_key") {
                     setLoginKeyError(t("err_captcha_closed"));
@@ -1514,7 +1530,7 @@ async function loadAuthProviders() {
             return;
         }
         state.providersAvailable = true;
-        factors.enable(res.json.data?.passkeys);
+        factors.enable(res.json.data?.passkeys, res.json.data?.email_factor === true);
         setLoginFormDisabled(false);
         const list = Array.isArray(res.json.data?.providers) ? res.json.data.providers : [];
         state.providers = list;
@@ -1650,6 +1666,7 @@ async function handleEmailLoginSubmit(e) {
 
 async function handleTwoFaSubmit(e) {
     e.preventDefault();
+    if (!state.inTwoFa || state.authBusy || !agreementsAccepted()) return;
     setTwoFaError("");
     const code = $("login-2fa-code").value.replace(/\s+/g, "");
     if (!/^\d{6}$/.test(code)) {
@@ -1662,7 +1679,7 @@ async function handleTwoFaSubmit(e) {
     try {
         const res = await apiRequest("/web-api/auth/login/2fa/verify", {
             method: "POST",
-            body: { code }
+            body: factors.usingEmail() ? { code, factor: "email" } : { code }
         });
         if (res.status === 202 && res.json?.data?.captcha_url) {
             runAuthCaptchaChallenge(res.json.data.captcha_url, "login_2fa", null, res.json.data.challenge_id);
@@ -1679,7 +1696,7 @@ async function handleTwoFaSubmit(e) {
             exitTwoFaStep();
             setAuthError(msg);
         } else {
-            setTwoFaError(msg);
+            setTwoFaError(factors.usingEmail() && errCode === 3019 ? t("factor_email_invalid") : msg);
             $("login-2fa-code").select();
             $("login-2fa-code").focus();
         }
@@ -1708,6 +1725,10 @@ async function handleLoginKeySubmit(e) {
         });
         if (res.status === 202 && res.json?.data?.captcha_url) {
             runAuthCaptchaChallenge(res.json.data.captcha_url, "login_key", null, res.json.data.challenge_id);
+            return;
+        }
+        if (res.ok && res.json?.ok && res.json.code === 102) {
+            enterTwoFaStep();
             return;
         }
         if (res.ok && res.json?.ok && res.json?.data?.user) {
@@ -1936,6 +1957,9 @@ function showAuthView() {
 
 function enterAuthenticatedApp(sessionPayload) {
     factors.stop(false);
+    factors.resetEmail();
+    state.inTwoFa = false;
+    $("login-2fa-code").value = "";
     if (sessionPayload.passkeys !== undefined) factors.enable(sessionPayload.passkeys);
     state.agreementRequest++;
     state.agreements = null;
