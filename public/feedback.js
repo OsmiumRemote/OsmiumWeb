@@ -106,11 +106,13 @@ export async function openFeedback(state, ui, logs, destination = "/new", manual
         if (state.user?.user_id !== user || !response.ok || !/^fb_[a-zA-Z0-9_-]{43}$/.test(ticket || "")) throw new Error();
         const url = site + destination + "#ticket=" + ticket;
         if (popup && !popup.closed) popup.location.replace(url);
+        else if (manual) location.replace(url);
         else location.assign(url);
     } catch {
         if (popup && !popup.closed) popup.close();
+        if (manual) document.getElementById("boot-screen").classList.add("hidden");
         ui.openDialog({ title: t("feedback_title"), bodyNode: t("feedback_failed"), actions: [
-            { label: t("btn_cancel") },
+            manual ? { label: t("btn_retry"), onClick: () => location.reload() } : { label: t("btn_cancel") },
             { label: t("feedback_view"), onClick: () => location.assign(site + "/") }
         ] });
     } finally { busy = false; }

@@ -763,13 +763,44 @@ function openFlyout(anchorEl, items) {
     menu.style.top = `${top}px`;
 }
 
+let closeEmbeddedAuth = null;
+
 function openPopupCentered(url, name, w = 520, h = 640) {
+    if (new URLSearchParams(location.search).get("feedback") === "login" &&
+        (name === "osmium_captcha" || name === "osmium_oauth")) {
+        const host = window.OsmiumFeedbackHost || window.chrome?.webview;
+        if (host?.postMessage) {
+            const target = new URL(url);
+            if (target.origin !== "https://api.osmium.org.cn" || target.username || target.password ||
+                !(target.pathname === "/api/auth/oauth/launch" || /^\/captcha\/[\w-]+$/.test(target.pathname))) return null;
+            const handle = { closed: false };
+            closeEmbeddedAuth = () => {
+                if (handle.closed) return;
+                handle.closed = true;
+                window.removeEventListener("osmium-feedback-auth-closed", dismissed);
+                host.postMessage("close");
+            };
+            function dismissed() { handle.closed = true; }
+            window.addEventListener("osmium-feedback-auth-closed", dismissed, { once: true });
+            try {
+                host.postMessage(target.href);
+            } catch {
+                window.removeEventListener("osmium-feedback-auth-closed", dismissed);
+                closeEmbeddedAuth = null;
+                return null;
+            }
+            return handle;
+        }
+    }
     const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - w) / 2));
     const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - h) / 2));
     return window.open(url, name, `width=${w},height=${h},left=${left},top=${top},noopener=no`);
 }
 
 function stopAuthPolling() {
+    closeEmbeddedAuth?.();
+    closeEmbeddedAuth = null;
+    state.authPopup = null;
     state.authChallengeGen += 1;
     if (state.authPollTimer) {
         clearInterval(state.authPollTimer);
@@ -1899,7 +1930,12 @@ function enterAuthenticatedApp(sessionPayload) {
     state.deviceId = sessionPayload.deviceId || "";
     state.signalingUrl = sessionPayload.signalingUrl || DEFAULT_SIGNALING_URL;
     const manualFeedback = new URLSearchParams(location.search).get("feedback") === "login";
-    if (manualFeedback) history.replaceState(null, "", location.pathname);
+    if (manualFeedback) {
+        $("auth-view").classList.add("hidden");
+        $("boot-screen").classList.remove("hidden");
+        openFeedback(state, feedbackUI, [], "/", true);
+        return;
+    }
 
     $("boot-screen").classList.add("hidden");
     $("auth-view").classList.add("hidden");
@@ -1909,9 +1945,6 @@ function enterAuthenticatedApp(sessionPayload) {
     applyCapabilitiesToUi();
     syncSettingsToControls();
     renderRecentList();
-    if (manualFeedback) {
-        openFeedback(state, feedbackUI, [], "/", true);
-    }
     connectSignaling();
     refreshDevices();
     requestAnimationFrame(() => {
