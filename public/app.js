@@ -15,6 +15,7 @@ import { KEYBOARD_ROWS, keySpec } from "./virtual-keyboard.js";
 import { installFloatingKeyboard } from "./floating-keyboard.js";
 import { recordRecentVideoStats, summarizeRecentVideoStats } from "./diagnostic-stats.js";
 import { feedbackDialog, sessionDiagnostics, openFeedback, clearFeedback } from "./feedback.js";
+import { installCrashReports } from "./crash-reports.js";
 import { accountFactors } from "./account-factors.js";
 
 const feedbackUI = { openDialog, closeDialog, showToast, refreshSessionToken };
@@ -92,6 +93,7 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const crashReports = installCrashReports(state);
 const factors = accountFactors({
     state, apiRequest, enterAuthenticatedApp, enterTwoFaStep, mapApiError, openDialog, closeDialog,
     setLoginFormDisabled, setLoginKeyError, setTwoFaError, showToast, stopAuthPolling,
@@ -1942,6 +1944,7 @@ function showAuthView() {
     state.user = null;
     state.csrfToken = "";
     state.wsToken = "";
+    crashReports.bind();
     state.devices = [];
     $("boot-screen").classList.add("hidden");
     $("session-view").classList.add("hidden");
@@ -1970,6 +1973,7 @@ function enterAuthenticatedApp(sessionPayload) {
     state.wsToken = sessionPayload.wsToken || "";
     state.deviceId = sessionPayload.deviceId || "";
     state.signalingUrl = sessionPayload.signalingUrl || DEFAULT_SIGNALING_URL;
+    crashReports.bind();
     const manualFeedback = new URLSearchParams(location.search).get("feedback") === "login";
     if (manualFeedback) {
         $("auth-view").classList.add("hidden");
@@ -2011,6 +2015,7 @@ async function refreshSessionToken() {
             state.user = res.json.data.user || state.user;
             state.csrfToken = res.json.data.csrfToken || state.csrfToken;
             state.wsToken = res.json.data.wsToken || state.wsToken;
+            crashReports.bind();
             renderProfile();
             if (state.signaling) state.signaling.updateToken(state.wsToken);
         }
@@ -3311,6 +3316,9 @@ function bindGlobalUi() {
     $("set-clipboard").onchange = (e) => {
         state.settings.clipboardEnabled = e.target.checked;
         saveSettings();
+    };
+    $("set-crash-reporting").onchange = (e) => {
+        if (!crashReports.set(e.target.checked)) showToast(t("crash_save_failed"));
     };
     $("set-connection-mode").onchange = (e) => {
         state.settings.connectionMode = ["auto", "punch", "direct", "relay"].includes(e.target.value) ? e.target.value : "auto";

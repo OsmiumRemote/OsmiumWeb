@@ -468,6 +468,7 @@ footer.cloud-credit {flex:none;display:flex;font-size:12px;line-height:20px;colo
 .factor-field {gap:5px}
 .passkey-row {display:flex;align-items:center;justify-content:space-between;gap:14px;overflow-wrap:anywhere}
 .passkey-row .win-btn {flex:none}
+#row-crash-reporting {border-top:1px solid var(--border-subtle,rgba(125,125,140,.2))}
 .passkey-row>div:first-child {flex:1;min-width:0}
 .passkey-actions {display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .phone-wait {align-items:center;text-align:center}

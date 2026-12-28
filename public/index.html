@@ -525,6 +525,19 @@
                     <option value="en-US" data-i18n="opt_lang_en">English</option>
                   </select>
                 </div>
+                <div class="win-setting-row" id="row-crash-reporting">
+                  <div class="setting-row-icon">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="m2 12 5 0 3-8 4 16 3-8h5"/></svg>
+                  </div>
+                  <div class="setting-row-text">
+                    <div class="setting-row-title" id="crash-label" data-i18n="crash_title">发送错误报告</div>
+                    <div class="setting-row-desc" id="crash-description" data-i18n="crash_hint">登录后向管理员上报账户UID、登录方式、异常原文、调用栈和版本。关闭后清除待发送的报告。</div>
+                  </div>
+                  <label class="win-toggle">
+                    <input id="set-crash-reporting" type="checkbox" checked aria-labelledby="crash-label" aria-describedby="crash-description">
+                    <span class="win-toggle-track"><span class="win-toggle-knob"></span></span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
