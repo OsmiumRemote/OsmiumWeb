@@ -468,6 +468,8 @@ footer.cloud-credit {flex:none;display:flex;font-size:12px;line-height:20px;colo
 .factor-field {gap:5px}
 .passkey-row {display:flex;align-items:center;justify-content:space-between;gap:14px;overflow-wrap:anywhere}
 .passkey-row .win-btn {flex:none}
+.passkey-row>div:first-child {flex:1;min-width:0}
+.passkey-actions {display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .phone-wait {align-items:center;text-align:center}
 #phone-match-code {font-size:30px;letter-spacing:.2em;line-height:1.6;font-variant-numeric:tabular-nums;padding-left:.2em}
 @media(max-width:620px) {

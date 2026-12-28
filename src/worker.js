@@ -548,7 +548,7 @@ async function handleWebApi(request, env, url) {
         }
     }
 
-    if (method === "POST" && /^\/web-api\/(?:auth\/login\/(?:passkey\/(?:options|verify)|2fa\/phone\/(?:options|request|status|cancel))|account\/(?:passkeys\/(?:list|options|register|remove)|2fa\/phone\/(?:status|disable)))$/.test(pathname)) {
+    if (method === "POST" && /^\/web-api\/(?:auth\/login\/(?:passkey\/(?:options|verify)|2fa\/phone\/(?:options|request|status|cancel))|account\/(?:passkeys\/(?:list|options|register|rename|remove)|2fa\/phone\/(?:status|disable)))$/.test(pathname)) {
         try {
             return await handleLoginFactor(request, env, url, cookies, signalingOrigin, agreementHeaders);
         } catch {

@@ -322,6 +322,41 @@ export function accountFactors(ui) {
         password.focus();
     }
 
+    function renameKey(item, owner) {
+        if (!owner || ui.state.user !== owner) return;
+        const form = textNode("form", "", "passkey-fields");
+        const name = field(form, "key_name", "text", 40, "off");
+        name.value = item.name;
+        const error = textNode("div", "", "ms-error");
+        error.setAttribute("role", "alert");
+        form.append(error);
+        const submit = async () => {
+            const label = name.value.trim();
+            if (managing || owner !== ui.state.user || !form.reportValidity() || !label) return;
+            const operation = managing = new AbortController();
+            const button = byId("modal-actions").lastElementChild;
+            button.disabled = true;
+            error.textContent = "";
+            try {
+                await keyAccount("rename", { id: item.id, name: label }, operation.signal);
+                if (operation.signal.aborted || ui.state.user !== owner) return;
+                ui.closeDialog();
+                await manage();
+            } catch (failure) {
+                if (!operation.signal.aborted) error.textContent = problem(failure);
+            } finally {
+                button.disabled = false;
+                if (managing === operation) managing = null;
+            }
+        };
+        form.onsubmit = event => { event.preventDefault(); submit(); };
+        ui.openDialog({ title: t("key_rename"), bodyNode: form, actions: [
+            { label: t("btn_cancel") }, { label: t("key_save"), className: "win-btn primary", keepOpen: true, onClick: submit }
+        ] });
+        name.focus();
+        name.select();
+    }
+
     function removeKey(item) {
         ui.openDialog({ title: t("key_remove"), bodyNode: item.name + " - " + t("key_revoke_hint"), actions: [
             { label: t("btn_cancel") },
@@ -349,7 +384,12 @@ export function accountFactors(ui) {
                 const remove = textNode("button", t("key_remove"), "win-btn danger-text");
                 remove.type = "button";
                 remove.onclick = () => removeKey(item);
-                row.append(text, remove);
+                const rename = textNode("button", t("key_rename"), "win-btn");
+                rename.type = "button";
+                rename.onclick = () => renameKey(item, owner);
+                const actions = textNode("div", "", "passkey-actions");
+                actions.append(rename, remove);
+                row.append(text, actions);
                 list.append(row);
             }
             list.append(textNode("small", t("key_hint")));
