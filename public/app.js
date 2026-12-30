@@ -97,7 +97,7 @@ const crashReports = installCrashReports(state);
 const factors = accountFactors({
     state, apiRequest, enterAuthenticatedApp, enterTwoFaStep, mapApiError, openDialog, closeDialog,
     setLoginFormDisabled, setLoginKeyError, setTwoFaError, showToast, stopAuthPolling,
-    agreementsAccepted, exitTwoFaStep, runAuthCaptchaChallenge, setAuthError
+    agreementsAccepted, exitTwoFaStep, runAuthCaptchaChallenge, setAuthError, watchMail, resetMail
 });
 
 let floatingKeyboard = null;
@@ -414,6 +414,7 @@ function mapApiError(code) {
     if (c === 4023) return t("api_4023");
     if (c === 4025) return t("api_4025");
     if (c === 5001 || c === 5002 || c === 5003 || c === 5007) return t("api_5001");
+    if (c === 5008) return t("api_5008");
     return t("api_default");
 }
 
@@ -809,6 +810,51 @@ function openPopupCentered(url, name, w = 520, h = 640) {
     return window.open(url, name, `width=${w},height=${h},left=${left},top=${top},noopener=no`);
 }
 
+let mailAttempt = 0;
+let mailPopup = null;
+let mailToken = "";
+
+function resetMail() {
+    mailAttempt++;
+    mailToken = "";
+    mailPopup = null;
+}
+
+async function watchMail(delivery, kind) {
+    if (!/^[a-f0-9]{64}$/.test(delivery?.token) || delivery.token === mailToken ||
+        !Number.isInteger(delivery.expires_in) || delivery.expires_in <= 0) return;
+    const attempt = ++mailAttempt;
+    mailToken = delivery.token;
+    const factor = kind === "login_2fa_email";
+    const deadline = Date.now() + Math.min(600, delivery.expires_in) * 1000;
+    const current = () => attempt === mailAttempt && Date.now() < deadline &&
+        (factor ? state.inTwoFa : state.inRecovery && state.recoveryStep > 0);
+    for (let delay = 1000; current(); delay = Math.min(delay * 2, 30000)) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (!current()) return;
+        try {
+            const response = await fetch(new URL("/api/auth/email/delivery", DEFAULT_SIGNALING_URL), {
+                method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
+                headers: { "Content-Type": "application/json", "X-Client-Version": WEB_CLIENT_VERSION,
+                    "X-Osmium-Client-Scope": "web" },
+                body: JSON.stringify({ token: delivery.token }),
+                signal: AbortSignal.timeout(10000)
+            });
+            if (!response.ok) continue;
+            const body = await response.json();
+            if (!current() || !body?.ok) return;
+            if (body.data?.state === "rejected") {
+                if (factor) setTwoFaError(t("api_5008"));
+                else {
+                    $("recovery-sent-hint").textContent = "";
+                    setRecoveryError(t("api_5008"));
+                }
+            }
+            if (body.data?.state !== "pending") return;
+        } catch {}
+    }
+}
+
 function stopAuthPolling() {
     closeEmbeddedAuth?.();
     closeEmbeddedAuth = null;
@@ -946,6 +992,7 @@ function enterTwoFaStep() {
 }
 
 function exitTwoFaStep() {
+    resetMail();
     state.inTwoFa = false;
     $("login-2fa-code").value = "";
     setTwoFaError("");
@@ -1094,6 +1141,7 @@ function enterRecoveryFlow() {
 }
 
 function exitRecoveryFlow() {
+    resetMail();
     state.inRecovery = false;
     state.recoveryPendingAdvance = false;
     setRecoveryError("");
@@ -1375,6 +1423,7 @@ function handleChallengeTerminalStatus(st, kind, qrGen) {
                 state.recoveryPendingAdvance = false;
                 setRecoveryStep(2);
             }
+            void watchMail(d.delivery, kind);
             return true;
         }
         if (d.state === "qr_created" && d.qr_url) {
@@ -1450,6 +1499,9 @@ function runAuthCaptchaChallenge(captchaUrl, kind, qrGen = null, challengeId = "
     state.authChallengeId = String(challengeId || "");
     state.authChallengeQrGen = qrGen;
     state.authPopup = openPopupCentered(captchaUrl, "osmium_captcha", 460, 520);
+    if (state.authPopup && challengeId && (kind === "recovery_otp" || kind === "login_2fa_email")) {
+        mailPopup = { id: state.authChallengeId, source: state.authPopup, kind, expires: Date.now() + 300000 };
+    }
     if (!state.authPopup) {
         stopAuthPolling();
         if (kind === "qr_create") {
@@ -1761,6 +1813,7 @@ async function sendRecoveryOtp(advanceOnSuccess) {
     }
     const isLogin = isRecoveryLoginAction();
     stopAuthPolling();
+    resetMail();
     setRecoveryError("");
     state.recoveryPendingAdvance = advanceOnSuccess;
     setLoginFormDisabled(true);
@@ -1783,6 +1836,7 @@ async function sendRecoveryOtp(advanceOnSuccess) {
             setLoginFormDisabled(false);
             startRecoveryCooldown(60);
             if (advanceOnSuccess) setRecoveryStep(2);
+            void watchMail(res.json.data?.delivery, "recovery_otp");
             return;
         }
         state.recoveryPendingAdvance = false;
@@ -3624,6 +3678,11 @@ function bindGlobalUi() {
         }
         if (!allowedCaptchaOrigins.has(e.origin)) return;
         if (e.data.type === "osmium-captcha-done") {
+            if (mailPopup && e.source === mailPopup.source && e.data.challengeId === mailPopup.id &&
+                e.data.ok === true && Date.now() < mailPopup.expires) {
+                void watchMail(e.data.delivery, mailPopup.kind);
+                mailPopup = null;
+            }
             if (state.pendingCaptchaContext) {
                 const retryOpts = state.pendingCaptchaContext;
                 state.pendingCaptchaContext = null;

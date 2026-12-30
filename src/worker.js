@@ -420,6 +420,7 @@ function loginEmailResponse(data, origin, cookies = []) {
     return jsonResponse({
         ok: true, code: 0, data: {
             state: "login_email_sent",
+            delivery: data.delivery,
             masked_email: data.masked_email,
             retry_after: Math.min(300, Math.max(60, Number(data.retry_after) || 60))
         }
@@ -989,7 +990,8 @@ async function handleWebApi(request, env, url) {
                     ok: true,
                     code: 0,
                     data: {
-                        state: "otp_sent"
+                        state: "otp_sent",
+                        delivery: res.json.data?.delivery
                     }
                 }, 200, signalingOrigin, [clearCh]);
             }
@@ -1300,6 +1302,10 @@ async function handleWebApi(request, env, url) {
                     }
                 }, 202, signalingOrigin, setCookies);
             }
+            if (res.ok && res.json?.ok && res.json.data?.purpose === "reset") {
+                return jsonResponse({ ok: true, code: 0, data: { state: "otp_sent", delivery: res.json.data.delivery } },
+                    200, signalingOrigin, setCookies);
+            }
             const errCode = res.json?.code || 5001;
             if (errCode === 3021 || errCode === 3022) {
                 setCookies.push(clearCookie(RECOVERY_COOKIE, isSecure));
@@ -1392,6 +1398,10 @@ async function handleWebApi(request, env, url) {
                         expires_in: Number(ch.expires_in || 300)
                     }
                 }, 202, signalingOrigin, setCookies);
+            }
+            if (res.ok && res.json?.ok && res.json.data?.purpose === "recovery_login") {
+                return jsonResponse({ ok: true, code: 0, data: { state: "otp_sent", delivery: res.json.data.delivery } },
+                    200, signalingOrigin, setCookies);
             }
             const errCode = res.json?.code || 5001;
             if (errCode === 3021 || errCode === 3022) {

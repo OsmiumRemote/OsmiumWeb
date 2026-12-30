@@ -392,6 +392,7 @@ const STRINGS = {
         api_4023: "当前版本已停用，请刷新页面或更新客户端",
         api_4025: "保密邮箱每24小时仅可修改一次",
         api_5001: "服务暂时不可用，请稍后重试",
+        api_5008: "邮件被收件服务器拒收，请核对邮箱地址或更换验证方式。",
         api_default: "操作未完成，请稍后重试"
     },
     "en-US": {
@@ -787,6 +788,7 @@ const STRINGS = {
         api_4023: "This client version is no longer supported. Please refresh or update.",
         api_4025: "Recovery email can only be changed once every 24 hours.",
         api_5001: "Service is temporarily unavailable. Please try again later.",
+        api_5008: "The recipient’s mail server rejected the email. Check the address or use another verification method.",
         api_default: "Request could not be completed. Please try again."
     }
 };

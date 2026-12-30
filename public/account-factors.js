@@ -129,12 +129,14 @@ export function accountFactors(ui) {
         retryAt = Date.now() + Math.min(300, Math.max(60, Number(data.retry_after) || 60)) * 1000;
         emailTimer = setInterval(renderEmail, 1000);
         selectEmail(true);
+        void ui.watchMail(data.delivery, "login_2fa_email");
     }
     async function requestEmail() {
         if (!emailEnabled || phoneLocked || !ui.state.inTwoFa || !ui.agreementsAccepted() ||
             ui.state.authBusy || Date.now() < retryAt) return;
         ui.setTwoFaError("");
         ui.stopAuthPolling();
+        ui.resetMail();
         ui.setLoginFormDisabled(true);
         const current = ++emailGeneration;
         try {
