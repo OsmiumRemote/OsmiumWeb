@@ -6,7 +6,7 @@ export const KEYBOARD_ROWS = [
   [["Tab","Tab"],...Array.from("QWERTYUIOP",x=>[x,`Key${x}`]),["[","BracketLeft"], ["]","BracketRight"],["\\","Backslash"],["Del","Delete"],["End","End"],["PgDn","PageDown"],["7","Numpad7"],["8","Numpad8"],["9","Numpad9"],["+","NumpadAdd"]],
   [["Caps","CapsLock"],...Array.from("ASDFGHJKL",x=>[x,`Key${x}`]),[";","Semicolon"],["'","Quote"],["Enter","Enter"],["4","Numpad4"],["5","Numpad5"],["6","Numpad6"]],
   [["Shift","ShiftLeft"],...Array.from("ZXCVBNM",x=>[x,`Key${x}`]),[",","Comma"],[".","Period"],["/","Slash"],["Shift","ShiftRight"],["↑","ArrowUp"],["1","Numpad1"],["2","Numpad2"],["3","Numpad3"],["Enter","NumpadEnter"]],
-  [["Ctrl","ControlLeft"],["Win","MetaLeft"],["Alt","AltLeft"],["空格","Space"],["Alt","AltRight"],["Win","MetaRight"],["菜单","ContextMenu"],["Ctrl","ControlRight"],["←","ArrowLeft"],["↓","ArrowDown"],["→","ArrowRight"],["0","Numpad0"],[".","NumpadDecimal"]]
+  [["Ctrl","ControlLeft"],["Win","MetaLeft"],["Alt","AltLeft"],["Space","Space"],["Alt","AltRight"],["Win","MetaRight"],["Menu","ContextMenu"],["Ctrl","ControlRight"],["←","ArrowLeft"],["↓","ArrowDown"],["→","ArrowRight"],["0","Numpad0"],[".","NumpadDecimal"]]
 ];
 
 export function keySpec(code) {

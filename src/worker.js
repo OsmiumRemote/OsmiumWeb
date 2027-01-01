@@ -1,4 +1,98 @@
+import { matchLanguage } from "../public/languages.js";
 import { DEFAULT_SIGNALING_ORIGIN, DEFAULT_SIGNALING_URL, WEB_CLIENT_VERSION } from "./web-config.js";
+
+const authorization = {
+    "de-DE": [
+        "Anmeldesitzung stimmt nicht überein",
+        "Schließen Sie dieses Fenster und starten Sie die Anmeldung auf der ursprünglichen Osmium Web-Seite erneut.",
+        "Anmeldung bestätigt",
+        "Zurück zu Osmium Web…"
+    ],
+    "en-US": [
+        "Sign-in session mismatch",
+        "Close this window and sign in again from the original Osmium Web tab.",
+        "Authorization successful",
+        "Returning to Osmium Web…"
+    ],
+    "es-ES": [
+        "La sesión no coincide",
+        "Cierra esta ventana y vuelve a iniciar sesión desde la pestaña original de Osmium Web.",
+        "Acceso autorizado",
+        "Volviendo a Osmium Web…"
+    ],
+    "es-MX": [
+        "La sesión no coincide",
+        "Cierra esta ventana y vuelve a iniciar sesión en la pestaña original de Osmium Web.",
+        "Acceso autorizado",
+        "Regresando a Osmium Web…"
+    ],
+    "fr-FR": [
+        "Session de connexion incorrecte",
+        "Fermez cette fenêtre et reconnectez-vous depuis l’onglet Osmium Web d’origine.",
+        "Accès autorisé",
+        "Retour à Osmium Web…"
+    ],
+    "hi-IN": [
+        "साइन-इन सत्र मेल नहीं खाता",
+        "यह विंडो बंद करें और Osmium Web के मूल टैब में फिर से साइन इन करें।",
+        "अनुमति मिल गई",
+        "Osmium Web पर लौट रहे हैं…"
+    ],
+    "id-ID": [
+        "Sesi masuk tidak cocok",
+        "Tutup jendela ini dan masuk kembali dari tab Osmium Web semula.",
+        "Akses diizinkan",
+        "Kembali ke Osmium Web…"
+    ],
+    "it-IT": [
+        "La sessione di accesso non corrisponde",
+        "Chiudi questa finestra e accedi di nuovo dalla scheda originale di Osmium Web.",
+        "Accesso autorizzato",
+        "Ritorno a Osmium Web…"
+    ],
+    "ja-JP": [
+        "ログインセッションが一致しません",
+        "このウィンドウを閉じ、元のOsmium Webのタブからログインし直してください。",
+        "認証が完了しました",
+        "Osmium Webに戻っています…"
+    ],
+    "ko-KR": [
+        "로그인 세션이 일치하지 않습니다",
+        "이 창을 닫고 원래 Osmium Web 탭에서 다시 로그인하세요.",
+        "인증 완료",
+        "Osmium Web으로 돌아가는 중…"
+    ],
+    "pt-BR": [
+        "A sessão de login não corresponde",
+        "Feche esta janela e entre novamente na aba original do Osmium Web.",
+        "Acesso autorizado",
+        "Voltando ao Osmium Web…"
+    ],
+    "ru-RU": [
+        "Сеанс входа не совпадает",
+        "Закройте это окно и повторите вход на исходной вкладке Osmium Web.",
+        "Доступ разрешён",
+        "Возвращаемся в Osmium Web…"
+    ],
+    "zh-CN": [
+        "登录会话不匹配",
+        "请关闭此窗口，返回原来的Osmium Web页面重新登录。",
+        "授权成功",
+        "正在返回Osmium Web…"
+    ],
+    "zh-TW": [
+        "登入工作階段不符",
+        "請關閉此視窗，回到原本的Osmium Web分頁重新登入。",
+        "授權成功",
+        "正在返回Osmium Web…"
+    ],
+    "zh-HK": [
+        "登入工作階段不符",
+        "請關閉此視窗，返回原來的Osmium Web分頁重新登入。",
+        "授權成功",
+        "正在返回Osmium Web…"
+    ]
+};
 
 const SESSION_COOKIE = "osmium_web_sid";
 const DEVICE_COOKIE = "osmium_web_did";
@@ -1078,6 +1172,7 @@ async function handleWebApi(request, env, url) {
             }
             const d = res.json.data;
             const oaSealed = await sealCookie(env, OAUTH_COOKIE, {
+                language: matchLanguage(body.language),
                 state: String(d.state),
                 pollSecret: String(d.poll_secret),
                 provider,
@@ -1124,8 +1219,11 @@ async function handleWebApi(request, env, url) {
             "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
             "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`
         });
+        const language = matchLanguage(oa?.language) ||
+            request.headers.get("accept-language")?.split(",").map(value => matchLanguage(value.split(";")[0].trim())).find(Boolean) || "en-US";
+        const [denied, retry, authorized, returning] = authorization[language];
         if (!valid) {
-            const errHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>授权失败 - Osmium Web</title><style nonce="${nonce}">body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111315;color:#f3f5f8;text-align:center;padding:24px}</style></head><body><main><h2>授权会话不匹配</h2><p>请关闭此窗口并返回原 Osmium Web 页面重新发起登录。</p></main></body></html>`;
+            const errHtml = `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${denied} - Osmium Web</title><style nonce="${nonce}">body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111315;color:#f3f5f8;text-align:center;padding:24px}</style></head><body><main><h2>${denied}</h2><p>${retry}</p></main></body></html>`;
             return new Response(errHtml, { status: 403, headers });
         }
         const remainingMs = typeof oa.exp === "number" ? Math.max(60000, oa.exp - Date.now()) : 300000;
@@ -1137,7 +1235,7 @@ async function handleWebApi(request, env, url) {
             headers.append("Set-Cookie", formatSetCookie(OAUTH_COOKIE, sealed, Math.floor(remainingMs / 1000), isSecure));
         }
         const safePayload = JSON.stringify({ type: "osmium-oauth-done", state, ok: true }).replace(/</g, "\\u003c");
-        const okHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>授权成功 - Osmium Web</title><style nonce="${nonce}">body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111315;color:#f3f5f8;text-align:center;padding:24px}</style></head><body><main><h2>授权成功</h2><p>正在返回 Osmium Web…</p></main><script nonce="${nonce}">(function(){try{if(window.opener){window.opener.postMessage(${safePayload},window.location.origin);}}catch(_){}setTimeout(function(){try{window.close();}catch(_){}},350);})();</script></body></html>`;
+        const okHtml = `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${authorized} - Osmium Web</title><style nonce="${nonce}">body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111315;color:#f3f5f8;text-align:center;padding:24px}</style></head><body><main><h2>${authorized}</h2><p>${returning}</p></main><script nonce="${nonce}">(function(){try{if(window.opener){window.opener.postMessage(${safePayload},window.location.origin);}}catch(_){}setTimeout(function(){try{window.close();}catch(_){}},350);})();</script></body></html>`;
         return new Response(okHtml, { status: 200, headers });
     }
 

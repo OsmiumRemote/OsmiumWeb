@@ -1,3 +1,4 @@
+import { languages, matchLanguage } from "./languages.js";
 import { DEFAULT_SIGNALING_URL, DEFAULT_VIDEO_RESOLUTION, VIDEO_BITRATE_MAX_KBPS, VIDEO_FPS_OPTIONS, VIDEO_RESOLUTIONS, WEB_CLIENT_VERSION, normalizeVideoResolution } from "../src/web-config.js";
 import {
     setLocale,
@@ -124,13 +125,13 @@ async function saveWebShortcuts(next) {
         const result = await apiRequest("/web-api/shortcuts", { method: "POST", csrf: true, body: { shortcuts: next, revision: shortcutRevision } });
         if (result.status === 409) {
             await loadWebShortcuts();
-            showToast("快捷键已在其他设备更改，已刷新，请重试");
+            showToast(t("shortcut_conflict"));
             return false;
         }
         if (!result.ok || !result.json?.ok) throw new Error("save failed");
         savedShortcuts = next; shortcutRevision = result.json.data.revision;
         renderWebShortcuts(); return true;
-    } catch { showToast("快捷键保存失败，请检查网络和登录状态"); return false; }
+    } catch { showToast(t("shortcut_save_error")); return false; }
     finally { shortcutsBusy = false; }
 }
 
@@ -150,15 +151,15 @@ function renderWebShortcuts() {
         run.title = shortcut.keys.join(" + ");
         run.onclick = async () => {
             const keys = shortcut.keys.map(keySpec);
-            if (!state.session || keys.some(k => !k)) { showToast("快捷键包含不支持的按键"); return; }
+            if (!state.session || keys.some(k => !k)) { showToast(t("shortcut_unsupported")); return; }
             run.disabled = true;
-            try { if (!await state.session.sendKeyCombination(keys)) showToast("快捷键发送失败"); }
+            try { if (!await state.session.sendKeyCombination(keys)) showToast(t("shortcut_send_error")); }
             finally { run.disabled = false; }
         };
         const remove = document.createElement("button"); remove.type = "button"; remove.className = "keyboard-delete-shortcut";
-        remove.textContent = "×"; remove.setAttribute("aria-label", `删除快捷键 ${shortcut.name}`);
+        remove.textContent = "×"; remove.setAttribute("aria-label", t("shortcut_delete", { name: shortcut.name }));
         remove.onclick = () => {
-            if (window.confirm(`确定删除快捷键“${shortcut.name}”吗？`)) {
+            if (window.confirm(t("shortcut_confirm", { name: shortcut.name }))) {
                 void saveWebShortcuts(savedShortcuts.filter((_, i) => i !== index));
             }
         };
@@ -166,11 +167,11 @@ function renderWebShortcuts() {
     }
     if (pageCount > 1) {
         const previous = document.createElement("button"); previous.type = "button"; previous.className = "mkey-btn";
-        previous.textContent = "‹"; previous.setAttribute("aria-label", "上一页快捷键"); previous.disabled = shortcutPage === 0;
+        previous.textContent = "‹"; previous.setAttribute("aria-label", t("shortcut_prev")); previous.disabled = shortcutPage === 0;
         previous.onclick = () => { shortcutPage--; renderWebShortcuts(); };
         const page = document.createElement("span"); page.textContent = `${shortcutPage + 1}/${pageCount}`;
         const next = document.createElement("button"); next.type = "button"; next.className = "mkey-btn";
-        next.textContent = "›"; next.setAttribute("aria-label", "下一页快捷键"); next.disabled = shortcutPage === pageCount - 1;
+        next.textContent = "›"; next.setAttribute("aria-label", t("shortcut_next")); next.disabled = shortcutPage === pageCount - 1;
         next.onclick = () => { shortcutPage++; renderWebShortcuts(); };
         list.append(previous, page, next);
     }
@@ -183,7 +184,7 @@ function renderSelectedVirtualKeys() {
     if (!selectedVirtualKeys.length) {
         const empty = document.createElement("span");
         empty.className = "keyboard-empty";
-        empty.textContent = "选择或按下最多 4 个按键";
+        empty.textContent = t("shortcut_hint");
         box.appendChild(empty);
     }
     selectedVirtualKeys.forEach((item, index) => {
@@ -193,7 +194,7 @@ function renderSelectedVirtualKeys() {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "×";
-        remove.setAttribute("aria-label", `移除 ${item.label}`);
+        remove.setAttribute("aria-label", t("shortcut_remove", { name: item.label }));
         remove.onclick = () => {
             selectedVirtualKeys.splice(index, 1);
             renderSelectedVirtualKeys();
@@ -207,7 +208,7 @@ function renderSelectedVirtualKeys() {
 
 function addSelectedVirtualKey(code, label) {
     if (!keySpec(code)) return;
-    if (selectedVirtualKeys.length >= 4) { showToast("组合键最多选择 4 个按键"); return; }
+    if (selectedVirtualKeys.length >= 4) { showToast(t("shortcut_limit")); return; }
     selectedVirtualKeys.push({ code, label });
     renderSelectedVirtualKeys();
 }
@@ -230,9 +231,7 @@ function loadSettings() {
             merged.bitrateKbps = DEFAULT_SETTINGS.bitrateKbps;
         }
         merged.theme = merged.theme === "dark" ? "dark" : "light";
-        if (merged.language !== "zh-CN" && merged.language !== "en-US") {
-            merged.language = "auto";
-        }
+        merged.language = matchLanguage(merged.language) || "auto";
         return merged;
     } catch {
         return { ...DEFAULT_SETTINGS };
@@ -321,18 +320,51 @@ function renderOAuthButtons() {
     $("oauth-section").classList.toggle("hidden", wrap.children.length === 0);
 }
 
+function setupLanguageMenus() {
+    for (const id of ["auth-language", "set-language"]) {
+        const select = $(id);
+        const follow = new Option(t("opt_lang_auto"), "auto");
+        follow.dataset.i18n = "opt_lang_auto";
+        select.replaceChildren(follow);
+        for (const [tag, label] of Object.entries(languages)) {
+            const option = new Option(label, tag);
+            option.lang = tag;
+            select.add(option);
+        }
+        select.onchange = () => {
+            state.settings.language = matchLanguage(select.value) || "auto";
+            saveSettings();
+            applyLanguage(state.settings.language);
+        };
+    }
+    window.addEventListener("languagechange", () => {
+        if (state.settings.language === "auto") applyLanguage("auto");
+    });
+}
+
+function keyboardLabel(code, fallback) {
+    if (code === "Space") return t("key_space");
+    if (code === "ContextMenu") return t("key_menu");
+    return fallback;
+}
+
 function applyLanguage(pref) {
     setLocale(pref);
     applyI18nToDom();
     factors.renderEmail();
-    const authLangBtn = $("btn-auth-lang");
-    if (authLangBtn) {
-        authLangBtn.textContent = getLocale() === "en-US" ? "简体中文" : "English";
+    $("auth-language").value = state.settings.language;
+    $("set-language").value = state.settings.language;
+    const expanded = $("keyboard-expand").getAttribute("aria-expanded") === "true";
+    $("keyboard-expand").textContent = expanded ? t("key_hide") + " ⌃" : t("keyboard_expand") + " ⌄";
+    if ($("keyboard-combo-mode").checked) {
+        $("mobile-ime-form").querySelector('button[type="submit"]').textContent = t("keyboard_send_combo");
     }
-    const langSel = $("set-language");
-    if (langSel) {
-        langSel.value = state.settings.language;
+    for (const key of document.querySelectorAll("#full-keyboard [data-key-code]")) {
+        key.textContent = keyboardLabel(key.dataset.keyCode, key.textContent);
     }
+    for (const key of selectedVirtualKeys) key.label = keyboardLabel(key.code, key.label);
+    renderSelectedVirtualKeys();
+    if (shortcutsLoaded) renderWebShortcuts();
     document.querySelectorAll("select.win-select, select.tb-select").forEach((sel) => {
         syncWinSelect(sel);
     });
@@ -424,7 +456,7 @@ function renderAvatar(container, user) {
     if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(data)) {
         const img = document.createElement("img");
         img.src = data;
-        img.alt = user.username || "头像";
+        img.alt = user.username || t("user_avatar");
         container.appendChild(img);
         return;
     }
@@ -586,10 +618,12 @@ function syncWinSelect(selectEl) {
     const trigger = selectEl._winTrigger;
     if (!trigger) return;
     const label = trigger.querySelector(".win-combo-label");
+    if (selectEl.hasAttribute("aria-label")) trigger.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
     const visibleOpts = getVisibleSelectOptions(selectEl);
     let chosen = visibleOpts.find((o) => o.value === selectEl.value) || selectEl.options[selectEl.selectedIndex] || visibleOpts[0] || null;
     if (label) {
         label.textContent = chosen ? chosen.textContent : "";
+        label.lang = chosen?.lang || getLocale();
     }
     trigger.disabled = Boolean(selectEl.disabled);
     trigger.classList.toggle("hidden", selectEl.classList.contains("hidden"));
@@ -641,6 +675,7 @@ function openComboPopup(selectEl) {
         item.className = `win-combo-item${isSel ? " selected" : ""}`;
         item.setAttribute("aria-selected", isSel ? "true" : "false");
         item.textContent = opt.textContent;
+        if (opt.lang) item.lang = opt.lang;
         item.onclick = (e) => {
             e.stopPropagation();
             const changed = selectEl.value !== opt.value;
@@ -1643,7 +1678,7 @@ async function startOAuthLogin(provider) {
     try {
         const res = await apiRequest("/web-api/auth/oauth/start", {
             method: "POST",
-            body: { provider }
+            body: { provider, language: getLocale() }
         });
         if (!res.ok || !res.json?.ok || !res.json?.data?.authorize_url) {
             setAuthError(mapApiError(res.json?.code));
@@ -2877,7 +2912,7 @@ function showMobileImeBar() {
     shortcutsLoaded = false;
     savedShortcuts = [];
     renderWebShortcuts();
-    void loadWebShortcuts().catch(() => showToast("无法加载账号快捷键"));
+    void loadWebShortcuts().catch(() => showToast(t("shortcut_load_error")));
     const inp = $("mobile-ime-input");
     if (inp) {
         inp.value = "";
@@ -2981,15 +3016,15 @@ function updateVideoDiagnostics(session) {
         `${t("diag_received_size")}: ${st.width && st.height ? `${st.width} × ${st.height}` : "—"}`,
         `${t("diag_display_size")}: ${physicalWidth && physicalHeight ? `${physicalWidth} × ${physicalHeight}` : "—"}`,
         `${t("diag_codec")}: ${st.codec}`,
-        `视频链路: ${st.rtpVideoBytes != null ? "WebRTC RTP/SRTP 原生视频轨" : "云端中继兼容分片链路"}`,
+        `${t("diag_transport")}: ${st.rtpVideoBytes != null ? t("diag_rtp") : t("diag_chunks")}`,
         `${t("diag_requested_rate")}: ${(st.requestedKbps / 1000).toFixed(2)} Mbps`,
         `${t("diag_target_rate")}: ${(st.targetKbps / 1000).toFixed(2)} Mbps`,
         `${t("diag_host_rate")}: ${Number.isFinite(Number(session.hostStatus?.bitrateKbps)) ? (Number(session.hostStatus.bitrateKbps) / 1000).toFixed(2) + " Mbps" : "—"}`,
         `${t("diag_actual_rate")}: ${st.mbps.toFixed(2)} Mbps`,
         `${t("diag_fps")}: ${st.fps.toFixed(1)} FPS`,
         `${t("diag_rtt")}: ${Math.round(st.rttMs || 0)} ms`,
-        `RTP 视频累计接收: ${st.rtpVideoBytes != null ? Math.round(st.rtpVideoBytes / 1024) + " KiB" : "—"}`,
-        `RTP 丢包 / 抖动: ${st.rtpPacketsLost != null ? st.rtpPacketsLost + " / " + (st.rtpJitter * 1000).toFixed(1) + " ms" : "—"}`,
+        `${t("diag_rtp_total")}: ${st.rtpVideoBytes != null ? Math.round(st.rtpVideoBytes / 1024) + " KiB" : "—"}`,
+        `${t("diag_jitter")}: ${st.rtpPacketsLost != null ? st.rtpPacketsLost + " / " + (st.rtpJitter * 1000).toFixed(1) + " ms" : "—"}`,
         `${t("diag_peak_rate")}: ${recent ? recent.peakMbps.toFixed(2) + " Mbps" : "—"}`,
         `${t("diag_peak_rtt")}: ${recent?.peakRttMs != null ? Math.round(recent.peakRttMs) + " ms" : "—"}`,
         `${t("diag_active_fps")}: ${recent?.activeMinFps != null ? recent.activeMinFps.toFixed(1) + " FPS" : "—"}`,
@@ -3002,25 +3037,23 @@ function updateVideoDiagnostics(session) {
         `${t("diag_host_dropped")}: ${st.hostWebrtcDiagnostics?.dropped ?? "—"}`,
         `${t("diag_host_queue")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.queuedBytes / 1024) + " KiB" : "—"}`,
         `${t("diag_host_buffer")}: ${st.hostWebrtcDiagnostics ? Math.round(st.hostWebrtcDiagnostics.bufferedBytes / 1024) + " KiB" : "—"}`,
-        `发送队列容量触发丢弃: ${st.hostWebrtcDiagnostics?.dropQueue ?? "—"}`,
-        `WebRTC 缓冲超限触发丢弃: ${st.hostWebrtcDiagnostics?.dropBuffer ?? "—"}`,
-        `已丢弃帧的后续分片: ${st.hostWebrtcDiagnostics?.dropFollowup ?? "—"}`,
-        `发送异常或通道不可用丢弃: ${st.hostWebrtcDiagnostics?.dropOther ?? "—"}`,
-        `发送队列峰值: ${st.hostWebrtcDiagnostics?.peakQueue != null ? Math.round(st.hostWebrtcDiagnostics.peakQueue / 1024) + " KiB" : "—"}`,
-        `发送通道缓冲峰值: ${st.hostWebrtcDiagnostics?.peakBuffer != null ? Math.round(st.hostWebrtcDiagnostics.peakBuffer / 1024) + " KiB" : "—"}`,
-        `不完整帧缺少的分片数: ${st.diagMissingChunks ?? "—"}`,
-        `不完整关键帧: ${st.diagIncompleteKeyframes ?? "—"}`,
-        `网页待组装帧峰值: ${st.diagPeakFrames ?? "—"}`,
-        `缺帧触发关键帧恢复次数: ${st.diagLossKeyRequests ?? "—"}`,
-        `网页完整视频帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}）`,
-        `网页完整视频载荷: ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}（最大单帧 ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"}）`,
-        `网页完整帧最大到达间隔: ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
-        `网页解码队列峰值: ${st.maxDecodeQueue ?? "—"}`,
-        `网页关键帧请求: ${st.keyframeRequests ?? "—"}（当前不完整连续帧 ${st.incompleteFrameStreak ?? "—"}）`,
-        `网页直连密文/解密: ${st.directWireBytes != null ? Math.round(st.directWireBytes / 1024) + " KiB" : "—"}；${st.directDecryptSamples ?? "—"} 次，平均/最大 ${st.directDecryptAvgMs != null ? st.directDecryptAvgMs.toFixed(2) + "/" + st.directDecryptMaxMs.toFixed(2) + " ms" : "—"}`,
-        `网页完整帧: ${st.videoCompleteFrames ?? "—"}（关键帧 ${st.videoKeyFrames ?? "—"}），载荷 ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"}`,
-        `网页最大单帧/间隔: ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"} / ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
-        `网页解码提交/绘制/队列峰值: ${st.videoFramesSubmitted ?? "—"} / ${st.videoFramesRendered ?? "—"} / ${st.maxDecodeQueue ?? "—"}`,
+        `${t("diag_drop_queue")}: ${st.hostWebrtcDiagnostics?.dropQueue ?? "—"}`,
+        `${t("diag_drop_buffer")}: ${st.hostWebrtcDiagnostics?.dropBuffer ?? "—"}`,
+        `${t("diag_drop_followup")}: ${st.hostWebrtcDiagnostics?.dropFollowup ?? "—"}`,
+        `${t("diag_drop_other")}: ${st.hostWebrtcDiagnostics?.dropOther ?? "—"}`,
+        `${t("diag_peak_queue")}: ${st.hostWebrtcDiagnostics?.peakQueue != null ? Math.round(st.hostWebrtcDiagnostics.peakQueue / 1024) + " KiB" : "—"}`,
+        `${t("diag_peak_buffer")}: ${st.hostWebrtcDiagnostics?.peakBuffer != null ? Math.round(st.hostWebrtcDiagnostics.peakBuffer / 1024) + " KiB" : "—"}`,
+        `${t("diag_missing_chunks")}: ${st.diagMissingChunks ?? "—"}`,
+        `${t("diag_incomplete_keys")}: ${st.diagIncompleteKeyframes ?? "—"}`,
+        `${t("diag_peak_frames")}: ${st.diagPeakFrames ?? "—"}`,
+        `${t("diag_recoveries")}: ${st.diagLossKeyRequests ?? "—"}`,
+        `${t("diag_frames")}: ${st.videoCompleteFrames ?? "—"} / ${st.videoKeyFrames ?? "—"}`,
+        `${t("diag_payload")}: ${st.videoPayloadBytes != null ? Math.round(st.videoPayloadBytes / 1024) + " KiB" : "—"} / ${st.maxVideoFrameBytes != null ? Math.round(st.maxVideoFrameBytes / 1024) + " KiB" : "—"}`,
+        `${t("diag_interval")}: ${st.maxFrameArrivalGapMs != null ? Math.round(st.maxFrameArrivalGapMs) + " ms" : "—"}`,
+        `${t("diag_peak_decode")}: ${st.maxDecodeQueue ?? "—"}`,
+        `${t("diag_requests")}: ${st.keyframeRequests ?? "—"} / ${st.incompleteFrameStreak ?? "—"}`,
+        `${t("diag_direct")}: ${st.directWireBytes != null ? Math.round(st.directWireBytes / 1024) + " KiB" : "—"} / ${st.directDecryptSamples ?? "—"} / ${st.directDecryptAvgMs != null ? st.directDecryptAvgMs.toFixed(2) + "/" + st.directDecryptMaxMs.toFixed(2) + " ms" : "—"}`,
+        `${t("diag_render")}: ${st.videoFramesSubmitted ?? "—"} / ${st.videoFramesRendered ?? "—"}`,
         `${t("diag_received_chunks")}: ${st.connectionType === "relay" ? t("diag_unavailable") : st.receivedVideoChunks}`,
         `${t("diag_decode_errors")}: ${st.decodeErrors}`
     ].join("\n");
@@ -3272,11 +3305,6 @@ function bindGlobalUi() {
     $("tab-auth-key").onclick = () => setAuthMode("key");
     $("btn-qr-refresh").onclick = () => startWebQrLogin();
     $("btn-qr-overlay-refresh").onclick = () => startWebQrLogin();
-    $("btn-auth-lang").onclick = () => {
-        state.settings.language = getLocale() === "en-US" ? "zh-CN" : "en-US";
-        saveSettings();
-        applyLanguage(state.settings.language);
-    };
 
     $("btn-toggle-login-pw").onclick = () => {
         const inp = $("login-password");
@@ -3383,12 +3411,7 @@ function bindGlobalUi() {
         saveSettings();
         applyTheme(state.settings.theme);
     };
-    $("set-language").onchange = (e) => {
-        const v = e.target.value;
-        state.settings.language = (v === "zh-CN" || v === "en-US") ? v : "auto";
-        saveSettings();
-        applyLanguage(state.settings.language);
-    };
+
 
     $("btn-feedback").onclick = () => feedbackDialog(state, feedbackUI);
     $("btn-suggest").onclick = () => openFeedback(state, feedbackUI, [], "/suggest");
@@ -3513,7 +3536,7 @@ function bindGlobalUi() {
             const button = document.createElement("button");
             button.type = "button";
             button.className = "mkey-btn" + (code === "Space" ? " mkey-space" : "");
-            button.textContent = label;
+            button.textContent = keyboardLabel(code, label);
             button.dataset.keyCode = code;
             rowEl.appendChild(button);
         }
@@ -3522,7 +3545,7 @@ function bindGlobalUi() {
     $("keyboard-expand").onclick = event => {
         const expanded = !fullKeyboard.classList.toggle("hidden");
         event.currentTarget.setAttribute("aria-expanded", String(expanded));
-        event.currentTarget.textContent = expanded ? "收起 ⌃" : "展开 ⌄";
+        event.currentTarget.textContent = expanded ? t("key_hide") + " ⌃" : t("keyboard_expand") + " ⌄";
         floatingKeyboard?.setExpanded();
     };
     $("keyboard-combo-mode").onchange = event => {
@@ -3533,13 +3556,13 @@ function bindGlobalUi() {
         $("keyboard-clear-combination").classList.toggle("hidden", !enabled);
         $("keyboard-save-shortcut").classList.toggle("hidden", !enabled);
         if (!enabled) $("keyboard-save-row").classList.add("hidden");
-        $("mobile-ime-form").querySelector('button[type="submit"]').textContent = enabled ? "发送组合键" : t("key_send");
+        $("mobile-ime-form").querySelector('button[type="submit"]').textContent = enabled ? t("keyboard_send_combo") : t("key_send");
         clearSelectedVirtualKeys();
     };
     $("keyboard-clear-combination").onclick = clearSelectedVirtualKeys;
     $("keyboard-save-shortcut").onclick = () => {
-        if (!selectedVirtualKeys.length) { showToast("请先选择按键"); return; }
-        if (!shortcutsLoaded) { showToast("快捷键尚未加载，请稍后再试"); return; }
+        if (!selectedVirtualKeys.length) { showToast(t("keyboard_pick_key")); return; }
+        if (!shortcutsLoaded) { showToast(t("shortcut_loading")); return; }
         $("keyboard-save-row").classList.remove("hidden");
         $("keyboard-shortcut-name").value = "";
         floatingKeyboard?.ensureHeight(190);
@@ -3548,7 +3571,7 @@ function bindGlobalUi() {
     $("keyboard-cancel-save").onclick = () => $("keyboard-save-row").classList.add("hidden");
     $("keyboard-confirm-save").onclick = async () => {
         const name = $("keyboard-shortcut-name").value.trim();
-        if (!name || Array.from(name).length > 32) { showToast("请输入不超过 32 个字符的名称"); return; }
+        if (!name || Array.from(name).length > 32) { showToast(t("shortcut_name_length")); return; }
         if (!selectedVirtualKeys.length || savedShortcuts.length >= 64) return;
         const keys = selectedVirtualKeys.map(item => item.code).sort((a, b) =>
             Number(/^(Control|Shift|Alt|Meta)/.test(b)) - Number(/^(Control|Shift|Alt|Meta)/.test(a)));
@@ -3573,7 +3596,7 @@ function bindGlobalUi() {
         event.stopPropagation();
         if (event.repeat) return;
         const item = KEYBOARD_ROWS.flat().find(([, code]) => code === event.code);
-        addSelectedVirtualKey(event.code, item?.[0] || event.code);
+        addSelectedVirtualKey(event.code, keyboardLabel(event.code, item?.[0] || event.code));
     }, true);
     document.addEventListener("keyup", event => {
         if (!state.session || $("mobile-ime-bar").classList.contains("hidden") ||
@@ -3704,6 +3727,7 @@ function bindGlobalUi() {
 }
 
 async function bootstrap() {
+    setupLanguageMenus();
     enhanceAllStaticSelects();
     applyLanguage(state.settings.language);
     applyTheme(state.settings.theme);

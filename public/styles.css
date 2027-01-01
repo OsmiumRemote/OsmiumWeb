@@ -191,21 +191,29 @@ button, input, select, textarea {
     bottom: 16px;
 }
 
-.auth-lang-btn {
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--win-text-sec);
-    font-family: inherit;
-    font-size: 12.5px;
-    padding: 6px 10px;
-    cursor: pointer;
-    transition: background 120ms var(--ease-fluent), color 120ms var(--ease-fluent);
+.auth-lang-bar .win-combo-trigger {
+    max-width: min(260px, calc(100vw - 32px));
 }
 
-.auth-lang-btn:hover {
-    background: var(--win-hover);
-    color: var(--win-text);
+:lang(zh-HK) body {
+    font-family: "PingFang HK", "Microsoft JhengHei UI", "Noto Sans HK", sans-serif;
+}
+
+:lang(zh-TW) body {
+    font-family: "PingFang TC", "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
+}
+
+:lang(ja) body {
+    font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+:lang(ko) body {
+    font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+}
+
+:lang(hi) body {
+    font-family: "Nirmala UI", "Noto Sans Devanagari", sans-serif;
+    line-height: 1.5;
 }
 
 .ms-auth-card {
@@ -453,7 +461,7 @@ button, input, select, textarea {
 }
 
 .cloud-credit,.cloud-credit .provider {display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1.5}
-.cloud-credit {gap:.32em;font-size:inherit;color:inherit}
+.cloud-credit {gap:.32em;font-size:inherit;color:inherit;flex-wrap:wrap;white-space:normal;text-align:center}
 .cloud-credit .provider {gap:.26em;color:inherit}
 .cloud-credit .lambda-mark {font:700 1.1em/1 "Segoe UI",Arial,sans-serif}
 .cloud-credit img {display:block;width:1.22em;height:auto;padding:0;margin:0;border:0;box-shadow:none;border-radius:0}
