@@ -351,8 +351,11 @@ function getSignalOrigin(signalingOrigin) {
     }
 }
 
+const requestLanguage = Symbol("requestLanguage");
+
 async function upstreamFetch(env, signalingOrigin, path, init = {}) {
     const headers = new Headers(init.headers || {});
+    if (env?.[requestLanguage]) headers.set("Accept-Language", env[requestLanguage]);
     headers.set("Accept", "application/json");
     headers.set("X-Client-Version", WEB_CLIENT_VERSION);
     headers.set("X-Osmium-Client-Scope", "web");
@@ -604,6 +607,8 @@ async function handleLoginFactor(request, env, url, cookies, origin, agreements)
 }
 
 async function handleWebApi(request, env, url) {
+    const language = matchLanguage(request.headers.get("accept-language")?.split(/[,;]/, 1)[0]?.trim());
+    if (language) env = Object.create(env, { [requestLanguage]: { value: language } });
     const signalingOrigin = getSignalingOrigin(env);
     const isSecure = url.protocol === "https:";
     const method = request.method.toUpperCase();

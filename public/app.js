@@ -519,7 +519,7 @@ async function loadAgreements(changed = false) {
 }
 
 async function apiRequest(path, { method = "GET", body = null, csrf = false, qrChallenge, signal } = {}) {
-    const headers = { Accept: "application/json" };
+    const headers = { Accept: "application/json", "Accept-Language": getLocale() };
     const createQr = path === "/api/auth/qr/create";
     const needsAgreements = method === "POST" && (createQr ||
         /^\/web-api\/auth\/(login(?:\/key|\/passkey\/(?:options|verify)|\/2fa\/(?:verify|email\/send-code|phone\/(?:options|request|status|cancel)))?|oauth\/start|qr\/prepare|recovery\/login\/(send-code|confirm))$/.test(path));
