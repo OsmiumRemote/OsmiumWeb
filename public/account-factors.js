@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 
 const byId = id => document.getElementById(id);
 const supported = () => window.isSecureContext && window.PublicKeyCredential &&
@@ -382,7 +382,7 @@ export function accountFactors(ui) {
                 const row = textNode("div", "", "passkey-row");
                 const text = textNode("div", "");
                 text.append(textNode("strong", item.name), textNode("small",
-                    (item.backup_eligible ? t("key_sync") : t("key_device")) + " - " + new Date(item.created_at).toLocaleDateString()));
+                    (item.backup_eligible ? t("key_sync") : t("key_device")) + " - " + new Date(item.created_at).toLocaleDateString(getLocale())));
                 const remove = textNode("button", t("key_remove"), "win-btn danger-text");
                 remove.type = "button";
                 remove.onclick = () => removeKey(item);

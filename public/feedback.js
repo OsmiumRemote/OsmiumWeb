@@ -1,5 +1,5 @@
 import { DEFAULT_SIGNALING_URL, WEB_CLIENT_VERSION } from "../src/web-config.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 
 const site = "https://feedback.osmium.org.cn";
 const storageKey = "osmium-feedback-sessions-v1";
@@ -78,10 +78,13 @@ export function sessionDiagnostics(uid) {
 export async function openFeedback(state, ui, logs, destination = "/new", manual = false) {
     if (busy) return;
     if (destination === "/suggest" && logs.length) return ui.showToast(t("feedback_failed"));
+    const page = new URL(destination, site);
+    if (page.origin !== site) return;
+    if (!manual) page.searchParams.set("lang", getLocale());
     const user = state.user?.user_id;
     if (!user || !state.wsToken) {
         if (logs.length) return ui.showToast(t("feedback_failed"));
-        location.assign(site + destination);
+        location.assign(page.href);
         return;
     }
     const safe = logs.map(item => safeRecord(item));
@@ -92,7 +95,8 @@ export async function openFeedback(state, ui, logs, destination = "/new", manual
     try {
         const issue = () => fetch(new URL("/api/account/feedback-ticket", DEFAULT_SIGNALING_URL), {
             method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
-            headers: { "Content-Type": "application/json", "X-Client-Version": WEB_CLIENT_VERSION,
+            headers: { "Content-Type": "application/json", "Accept-Language": getLocale(),
+                "X-Client-Version": WEB_CLIENT_VERSION,
                 "X-Osmium-Client-Scope": "web", "X-LToken": state.wsToken },
             signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(13000) : undefined,
             body: JSON.stringify({ platform: "web", logs: safe })
@@ -105,7 +109,7 @@ export async function openFeedback(state, ui, logs, destination = "/new", manual
         }
         const ticket = (await response.json()).data?.ticket;
         if (state.user?.user_id !== user || !response.ok || !/^fb_[a-zA-Z0-9_-]{43}$/.test(ticket || "")) throw new Error();
-        const url = site + destination + "#ticket=" + ticket;
+        const url = page.href + "#ticket=" + ticket;
         if (popup && !popup.closed) popup.location.replace(url);
         else if (manual) location.replace(url);
         else location.assign(url);
@@ -156,7 +160,7 @@ export function feedbackDialog(state, ui) {
                 else selected.delete(log);
                 supplement.classList.toggle("hidden", selected.size === 0);
             };
-            const date = new Date(log.at * 1000).toLocaleString();
+            const date = new Date(log.at * 1000).toLocaleString(getLocale());
             row.append(check, document.createTextNode(t("feedback_record", { date, seconds: log.duration })));
             list.append(row);
         }

@@ -227,7 +227,7 @@ export default {
     "set_connection_title": "Método de conexão",
     "set_connection_desc": "Escolha as rotas de rede permitidas na próxima sessão de controle remoto.",
     "opt_connection_auto": "Automático",
-    "opt_connection_punch": "Somente travessia de NAT por hole punching",
+    "opt_connection_punch": "Somente P2P por hole punching",
     "opt_connection_direct": "Somente conexão direta",
     "opt_connection_relay": "Somente retransmissão",
     "set_theme_title": "Tema do aplicativo",

@@ -227,7 +227,7 @@ export default {
     "set_connection_title": "Método de conexión",
     "set_connection_desc": "Elige qué rutas de red se pueden usar en la próxima sesión de control remoto.",
     "opt_connection_auto": "Automático",
-    "opt_connection_punch": "Solo conexión P2P con apertura de puertos NAT",
+    "opt_connection_punch": "Solo P2P por perforación de NAT",
     "opt_connection_direct": "Solo conexión directa",
     "opt_connection_relay": "Solo retransmisión",
     "set_theme_title": "Tema de la app",

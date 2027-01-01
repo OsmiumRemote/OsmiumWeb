@@ -227,7 +227,7 @@ export default {
     "set_connection_title": "Metode koneksi",
     "set_connection_desc": "Pilih rute jaringan yang diizinkan untuk sesi kendali jarak jauh berikutnya.",
     "opt_connection_auto": "Otomatis",
-    "opt_connection_punch": "Hanya hole punching",
+    "opt_connection_punch": "Hanya P2P melalui hole punching",
     "opt_connection_direct": "Hanya koneksi langsung",
     "opt_connection_relay": "Hanya relai",
     "set_theme_title": "Tema aplikasi",

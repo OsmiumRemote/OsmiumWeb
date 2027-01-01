@@ -321,6 +321,17 @@ function renderOAuthButtons() {
 }
 
 function setupLanguageMenus() {
+    const loginUrl = "https://web.osmium.org.cn/?feedback=login";
+    let clientLanguage = null;
+    if (window === window.top && location.href === loginUrl) {
+        window.osmiumFeedbackLanguage = tag => {
+            if (window !== window.top || location.href !== loginUrl) return;
+            const language = matchLanguage(tag);
+            if (!language) return;
+            clientLanguage = language;
+            applyLanguage(language);
+        };
+    }
     for (const id of ["auth-language", "set-language"]) {
         const select = $(id);
         const follow = new Option(t("opt_lang_auto"), "auto");
@@ -332,13 +343,18 @@ function setupLanguageMenus() {
             select.add(option);
         }
         select.onchange = () => {
-            state.settings.language = matchLanguage(select.value) || "auto";
-            saveSettings();
-            applyLanguage(state.settings.language);
+            const language = matchLanguage(select.value) || "auto";
+            if (clientLanguage === null) {
+                state.settings.language = language;
+                saveSettings();
+            } else {
+                clientLanguage = language;
+            }
+            applyLanguage(language);
         };
     }
     window.addEventListener("languagechange", () => {
-        if (state.settings.language === "auto") applyLanguage("auto");
+        if ((clientLanguage ?? state.settings.language) === "auto") applyLanguage("auto");
     });
 }
 
@@ -352,8 +368,8 @@ function applyLanguage(pref) {
     setLocale(pref);
     applyI18nToDom();
     factors.renderEmail();
-    $("auth-language").value = state.settings.language;
-    $("set-language").value = state.settings.language;
+    $("auth-language").value = pref;
+    $("set-language").value = pref;
     const expanded = $("keyboard-expand").getAttribute("aria-expanded") === "true";
     $("keyboard-expand").textContent = expanded ? t("key_hide") + " ⌃" : t("keyboard_expand") + " ⌄";
     if ($("keyboard-combo-mode").checked) {
@@ -870,7 +886,7 @@ async function watchMail(delivery, kind) {
         try {
             const response = await fetch(new URL("/api/auth/email/delivery", DEFAULT_SIGNALING_URL), {
                 method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
-                headers: { "Content-Type": "application/json", "X-Client-Version": WEB_CLIENT_VERSION,
+                headers: { "Content-Type": "application/json", "Accept-Language": getLocale(), "X-Client-Version": WEB_CLIENT_VERSION,
                     "X-Osmium-Client-Scope": "web" },
                 body: JSON.stringify({ token: delivery.token }),
                 signal: AbortSignal.timeout(10000)
